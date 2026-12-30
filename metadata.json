@@ -1,0 +1,6 @@
+{
+  "name": "viva",
+  "description": "Minimal dark-mode native Android chat and voice assistant shell (Phase 1 v0.1.0) with persistent local conversations, live voice/file/permission checks, and redacted audit logging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

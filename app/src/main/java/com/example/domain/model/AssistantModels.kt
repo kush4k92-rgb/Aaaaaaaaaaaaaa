@@ -1,0 +1,86 @@
+package com.example.domain.model
+
+enum class OrbVisualState {
+    IDLE,
+    REQUESTING_PERMISSION,
+    LISTENING,
+    PROCESSING,
+    SPEAKING,
+    DENIED,
+    UNAVAILABLE,
+    ERROR,
+}
+
+enum class TaskState {
+    IDLE,
+    CLARIFYING,
+    PLANNING,
+    WAITING_FOR_USER,
+    WAITING_FOR_PERMISSION,
+    RUNNING,
+    RETRYING,
+    PAUSED,
+    VERIFYING,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+    ROLLED_BACK,
+}
+
+enum class AuditLevel {
+    INFO,
+    WORKING,
+    SUCCESS,
+    ERROR,
+}
+
+enum class MessageRole {
+    USER,
+    ASSISTANT,
+    SYSTEM_NOTICE,
+}
+
+enum class VivaPermissionState {
+    GRANTED,
+    DENIED,
+    NOT_REQUESTED,
+    UNAVAILABLE,
+    PERMANENTLY_DENIED,
+    RESTRICTED,
+}
+
+data class AttachedFileMeta(
+    val uriString: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+) {
+    val formattedSize: String
+        get() = formatFileSize(sizeBytes)
+}
+
+fun formatFileSize(bytes: Long): String {
+    if (bytes < 0L) return "Unknown size"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format("%.1f KB", kb)
+    val mb = kb / 1024.0
+    return String.format("%.1f MB", mb)
+}
+
+fun deriveChatTitle(firstMessage: String, maxLength: Int = 36): String {
+    val cleaned = firstMessage.trim().replace(Regex("\\s+"), " ")
+    if (cleaned.isEmpty()) return "New Chat"
+    return if (cleaned.length <= maxLength) cleaned else cleaned.take(maxLength - 1).trimEnd() + "…"
+}
+
+object VivaRoutes {
+    const val HOME = "home"
+    const val SETTINGS = "settings"
+    const val SETTINGS_PROVIDER = "settings/provider"
+    const val SETTINGS_VOICE = "settings/voice"
+    const val SETTINGS_PERMISSIONS = "settings/permissions"
+    const val SETTINGS_CONTROLLER = "settings/controller"
+    const val SETTINGS_SKILLS = "settings/skills"
+    const val SETTINGS_ABOUT = "settings/about"
+}
