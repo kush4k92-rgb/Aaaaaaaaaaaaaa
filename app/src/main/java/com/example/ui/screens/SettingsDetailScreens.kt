@@ -6,8 +6,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,10 +40,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,142 +79,6 @@ fun SkillsPhaseScreen(onBack: () -> Unit) {
         ),
         onBack = onBack,
     )
-}
-
-@Composable
-fun VoiceDiagnosticsScreen(
-    viewModel: VivaViewModel,
-    onBack: () -> Unit,
-) {
-    val context = LocalContext.current
-    val semantic = VivaThemeDefaults.semantic
-    val sttAvailable = remember { SpeechRecognizer.isRecognitionAvailable(context) }
-    var ttsStatus by remember { mutableStateOf("Checking…") }
-    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
-    var ttsReady by remember { mutableStateOf(false) }
-
-    DisposableEffect(Unit) {
-        val engine = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-                ttsStatus = "Available on device"
-            } else {
-                ttsReady = false
-                ttsStatus = "Unavailable (code $status)"
-            }
-        }
-        ttsEngine = engine
-        onDispose {
-            runCatching {
-                engine.stop()
-                engine.shutdown()
-            }
-            ttsEngine = null
-        }
-    }
-
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            SettingsTopBar(
-                title = stringResource(R.string.settings_voice_title),
-                onBack = onBack,
-                modifier = Modifier.widthIn(max = 680.dp),
-            )
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 680.dp),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                item {
-                    StatusInfoCard(
-                        title = "Speech Recognition (STT)",
-                        statusText = if (sttAvailable) "Available" else "Unavailable",
-                        statusColor = if (sttAvailable) semantic.success else semantic.error,
-                        statusContainer = if (sttAvailable) semantic.successContainer else semantic.errorContainer,
-                        detail = if (sttAvailable) {
-                            "Android SpeechRecognizer service is present. Voice mic on Home runs real recognition once RECORD_AUDIO is granted."
-                        } else {
-                            "No SpeechRecognizer service detected on this device or emulator. Text chat remains fully usable."
-                        },
-                    )
-                }
-                item {
-                    StatusInfoCard(
-                        title = "Text-to-Speech (TTS)",
-                        statusText = ttsStatus,
-                        statusColor = if (ttsReady) semantic.success else semantic.warning,
-                        statusContainer = if (ttsReady) semantic.successContainer else semantic.warningContainer,
-                        detail = "Assistant speech uses native Android TextToSpeech. Hindi/Hinglish voice packs, rate/pitch sliders, and barge-in arrive in Phase 4.",
-                    )
-                }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = {
-                                if (ttsReady) {
-                                    ttsEngine?.speak(
-                                        "viva voice diagnostics ready.",
-                                        TextToSpeech.QUEUE_FLUSH,
-                                        null,
-                                        "viva_tts_check",
-                                    )
-                                    viewModel.logVoiceEvent(
-                                        AuditLevel.SUCCESS,
-                                        "TTS_TEST_TRIGGERED",
-                                        "Ran native TTS playback check",
-                                    )
-                                } else {
-                                    Toast.makeText(context, "TTS not ready on this device", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            enabled = ttsReady,
-                            modifier = Modifier.testTag("voice_test_tts_button"),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text("Test TTS Output")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent("com.android.settings.TTS_SETTINGS")
-                                runCatching { context.startActivity(intent) }
-                                    .onFailure {
-                                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                                    }
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("TTS Settings")
-                        }
-                    }
-                }
-                item {
-                    Text(
-                        text = "Physical-device verification is required for Hindi/Hinglish recognition accuracy, audio focus during phone calls, and Bluetooth headset routing.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = semantic.textSecondary,
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -396,7 +256,7 @@ fun ControllerLogsScreen(
                                     val exportText = viewModel.formatLogsForExport()
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.3.0 redacted logs")
+                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.4.0 redacted logs")
                                         putExtra(Intent.EXTRA_TEXT, exportText)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Export redacted logs"))
@@ -502,16 +362,16 @@ fun AboutVivaScreen(onBack: () -> Unit) {
                         statusText = "v${BuildConfig.VERSION_NAME}",
                         statusColor = MaterialTheme.colorScheme.primary,
                         statusContainer = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 3 of 12 (Real AI Chat & Persistent Memory)\nAndroid SDK target: 37 (minSdk 24)",
+                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 4 of 12 (Voice Input, Spoken AI & Barge-In)\nAndroid SDK target: 37 (minSdk 24)",
                     )
                 }
                 item {
                     StatusInfoCard(
-                        title = "Phase 3 Scope Verification",
-                        statusText = "v0.3.0 Ready",
+                        title = "Phase 4 Scope Verification",
+                        statusText = "v0.4.0 Ready",
                         statusColor = semantic.success,
                         statusContainer = semantic.successContainer,
-                        detail = "Phase 1 & 2 preserved plus: live SSE streaming & non-streaming chat completion via ProviderAdapter, Room v2 non-destructive migration, bounded context window + incremental local summary, cancellation with partial save, regeneration versioning, safe Compose Markdown renderer with link confirmation, draft persistence, and Markdown export.",
+                        detail = "Phases 1–3 preserved plus: Voice Assistant mode with push-to-talk & bounded continuous conversation, Android SpeechRecognizer (en-IN, en-US, hi-IN, best-effort Hinglish), native TextToSpeech with Markdown/code/JSON/URL sanitization, ordered barge-in, AudioFocus & call/headset handling, and editable transcript review.",
                     )
                 }
             }

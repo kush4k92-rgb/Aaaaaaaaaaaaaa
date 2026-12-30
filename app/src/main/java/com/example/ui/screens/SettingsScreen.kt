@@ -110,12 +110,14 @@ fun SettingsScreen(
                     )
                 }
                 item {
+                    val voiceModeLabel = if (prefs.voice.continuousModeEnabled) "Continuous" else "Push-to-talk"
+                    val speakLabel = if (prefs.voice.speakResponses) "TTS on" else "TTS muted"
                     SettingsNavCard(
                         icon = Icons.Outlined.Mic,
                         title = stringResource(R.string.settings_voice_title),
-                        subtitle = stringResource(R.string.settings_voice_subtitle),
-                        badge = "Live check",
-                        badgePositive = true,
+                        subtitle = "${prefs.voice.language.displayName} · $voiceModeLabel · $speakLabel",
+                        badge = prefs.voice.language.shortBadge,
+                        badgePositive = prefs.voice.speakResponses,
                         onClick = onOpenVoice,
                         testTag = "settings_nav_voice",
                     )

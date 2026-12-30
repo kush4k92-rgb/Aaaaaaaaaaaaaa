@@ -24,15 +24,46 @@
     <string name="cd_rename_chat">Rename chat</string>
     <string name="cd_delete_chat">Delete chat</string>
     <string name="cd_clear_search">Clear search</string>
+    <string name="cd_voice_settings">Open voice settings</string>
+    <string name="cd_voice_cancel">Cancel speech recognition</string>
+    <string name="cd_type_instead">Switch to typed text chat</string>
+    <string name="cd_stop_speaking">Stop assistant speaking</string>
+    <string name="cd_finish_and_send_voice">Finish listening and send</string>
+    <string name="cd_barge_in_mic">Interrupt speech and start listening</string>
 
     <string name="home_greeting">How can I help?</string>
-    <string name="home_subtitle">Phase 3 · Chat &amp; persistent memory</string>
+    <string name="home_subtitle">Phase 4 · Chat, voice &amp; persistent memory</string>
     <string name="voice_listening">Listening…</string>
     <string name="voice_speaking">Speaking…</string>
-    <string name="voice_processing">Processing…</string>
+    <string name="voice_processing">Processing speech…</string>
+    <string name="voice_waiting_ai">Waiting for AI…</string>
+    <string name="voice_idle_headline">Tap mic to speak</string>
+    <string name="voice_recognized_transcript_label">Recognized transcript</string>
+    <string name="voice_you_said_label">You said</string>
+    <string name="voice_send_to_ai">Send to AI</string>
+    <string name="voice_read_code">Read code aloud</string>
+    <string name="voice_view_in_chat">View in Chat</string>
+    <string name="voice_open_system_settings">System Settings</string>
+    <string name="voice_type_instead">Type</string>
+    <string name="voice_stop_ai">Stop AI</string>
+    <string name="voice_stop_speaking">Stop Speaking</string>
+    <string name="voice_tap_to_send">Tap to send</string>
+    <string name="voice_enable_mic">Enable Mic</string>
+    <string name="voice_tap_to_speak">Speak</string>
+    <string name="voice_barge_in">Interrupt</string>
     <string name="voice_permission_needed">Microphone permission is required for voice input.</string>
     <string name="voice_unavailable">Speech recognition is unavailable on this device.</string>
     <string name="voice_stop">Stop</string>
+
+    <string name="voice_pref_speak_responses">Speak responses</string>
+    <string name="voice_pref_speak_responses_desc">Read AI replies aloud using Android Text-to-Speech</string>
+    <string name="voice_pref_auto_send">Auto-send after recognition</string>
+    <string name="voice_pref_auto_send_desc">Send transcript automatically once speech finishes; turn off to review and edit first</string>
+    <string name="voice_pref_continuous">Continuous conversation mode</string>
+    <string name="voice_pref_continuous_desc">Automatically resume listening after viva finishes speaking. Uses extra battery and stays active only while Voice Mode is open in foreground (stops after repeated silence or 5m limit).</string>
+    <string name="voice_pref_language_title">Recognition &amp; Speech Language</string>
+    <string name="voice_pref_rate_title">Speech Rate</string>
+    <string name="voice_pref_pitch_title">Voice Pitch</string>
 
     <string name="action_chat">Chat</string>
     <string name="action_file">File</string>
@@ -88,7 +119,7 @@
     <string name="settings_provider_title">AI Providers</string>
     <string name="settings_provider_subtitle">OpenAI-compatible adapters · Encrypted via Keystore</string>
     <string name="settings_voice_title">Voice &amp; Audio</string>
-    <string name="settings_voice_subtitle">SpeechRecognizer &amp; TTS diagnostics · Phase 4</string>
+    <string name="settings_voice_subtitle">Language, TTS voice, rate, pitch &amp; continuous mode</string>
     <string name="settings_permissions_title">Permissions</string>
     <string name="settings_permissions_subtitle">Live device permission status &amp; controls</string>
     <string name="settings_controller_title">Controller &amp; Logs</string>
@@ -96,7 +127,7 @@
     <string name="settings_skills_title">Skills</string>
     <string name="settings_skills_subtitle">Versioned skill package registry · Phase 10</string>
     <string name="settings_about_title">About viva</string>
-    <string name="settings_about_subtitle">v0.3.0 · Phase 3 Chat &amp; Memory</string>
+    <string name="settings_about_subtitle">v0.4.0 · Phase 4 Voice &amp; Spoken AI</string>
 
     <string name="pref_reduced_motion">Reduced motion</string>
     <string name="pref_reduced_motion_desc">Minimize orb rings and transition animations</string>

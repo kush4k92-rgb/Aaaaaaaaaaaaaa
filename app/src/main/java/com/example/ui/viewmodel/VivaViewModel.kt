@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -14,10 +15,12 @@ import com.example.data.repository.ConversationRepository
 import com.example.data.repository.ProviderStore
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VivaPreferences
+import com.example.data.voice.AudioFocusController
+import com.example.data.voice.TtsSpeechManager
+import com.example.data.voice.VoiceSpeechEngine
 import com.example.domain.chat.ContextWindowBuilder
 import com.example.domain.chat.ConversationSummarizer
 import com.example.domain.model.AuditLevel
-import com.example.domain.model.MessageRole
 import com.example.domain.model.MessageState
 import com.example.domain.model.OrbVisualState
 import com.example.domain.model.sanitizeExportFilename
@@ -25,17 +28,28 @@ import com.example.domain.provider.ActiveProviderHandle
 import com.example.domain.provider.ChatCompletionRequest
 import com.example.domain.provider.ChatStreamEvent
 import com.example.domain.provider.ProviderConnectionState
+import com.example.domain.voice.TtsStatusSnapshot
+import com.example.domain.voice.VoiceAiTurnOutcome
+import com.example.domain.voice.VoiceLanguageOption
+import com.example.domain.voice.VoiceSessionController
+import com.example.domain.voice.VoiceSessionState
+import com.example.domain.voice.VoiceSettings
+import com.example.domain.voice.VoiceUiEffect
+import com.example.domain.voice.VoiceUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +69,9 @@ class VivaViewModel(
     private val settingsStore: SettingsStore,
     private val providerStore: ProviderStore,
     private val adapterRegistry: ProviderAdapterRegistry,
+    private val voiceSpeechEngine: VoiceSpeechEngine,
+    private val ttsSpeechManager: TtsSpeechManager,
+    private val audioFocusController: AudioFocusController,
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -69,15 +86,6 @@ class VivaViewModel(
     private val _composerText = MutableStateFlow("")
     val composerText: StateFlow<String> = _composerText.asStateFlow()
 
-    private val _orbState = MutableStateFlow(OrbVisualState.IDLE)
-    val orbState: StateFlow<OrbVisualState> = _orbState.asStateFlow()
-
-    private val _voiceStatusMessage = MutableStateFlow<String?>(null)
-    val voiceStatusMessage: StateFlow<String?> = _voiceStatusMessage.asStateFlow()
-
-    private val _voiceRmsDb = MutableStateFlow(0f)
-    val voiceRmsDb: StateFlow<Float> = _voiceRmsDb.asStateFlow()
-
     private val _showMissingProviderPrompt = MutableStateFlow(false)
     val showMissingProviderPrompt: StateFlow<Boolean> = _showMissingProviderPrompt.asStateFlow()
 
@@ -89,6 +97,7 @@ class VivaViewModel(
 
     private var activeStreamJob: Job? = null
     private var draftSaveJob: Job? = null
+    private var lastVoiceFailedAssistantId: String? = null
 
     val conversations: StateFlow<List<ConversationEntity>> = _searchQuery
         .flatMapLatest { query -> conversationRepository.observeConversations(query) }
@@ -109,10 +118,53 @@ class VivaViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val preferences: StateFlow<VivaPreferences> = settingsStore.preferences
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VivaPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VivaPreferences())
+
+    private val voiceSettingsFlow: StateFlow<VoiceSettings> = preferences
+        .map { it.voice }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VoiceSettings())
 
     val auditLogs: StateFlow<List<AuditLogEntity>> = auditLogRepository.recentLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val voiceController: VoiceSessionController = VoiceSessionController(
+        scope = viewModelScope,
+        speechEngine = voiceSpeechEngine,
+        ttsManager = ttsSpeechManager,
+        audioFocusController = audioFocusController,
+        voiceSettingsFlow = voiceSettingsFlow,
+        onSubmitTranscriptToAi = ::submitVoiceTranscriptAndAwaitReply,
+        onCancelAiTurn = ::stopGenerating,
+        onRecordAudit = { level, code, msg ->
+            viewModelScope.launch {
+                auditLogRepository.record(level, "voice", code, msg)
+            }
+        },
+    )
+
+    val voiceUiState: StateFlow<VoiceUiState> = voiceController.uiState
+    val ttsStatus: StateFlow<TtsStatusSnapshot> = voiceController.ttsStatus
+    val voiceEffects: SharedFlow<VoiceUiEffect> = voiceController.effects
+
+    val orbState: StateFlow<OrbVisualState> = voiceUiState
+        .map { state ->
+            when (state.sessionState) {
+                VoiceSessionState.IDLE -> OrbVisualState.IDLE
+                VoiceSessionState.REQUESTING_PERMISSION -> OrbVisualState.REQUESTING_PERMISSION
+                VoiceSessionState.LISTENING -> OrbVisualState.LISTENING
+                VoiceSessionState.RECOGNIZING,
+                VoiceSessionState.AI_PROCESSING,
+                VoiceSessionState.REVIEWING_TRANSCRIPT,
+                -> OrbVisualState.PROCESSING
+                VoiceSessionState.SPEAKING -> OrbVisualState.SPEAKING
+                VoiceSessionState.PERMISSION_DENIED -> OrbVisualState.DENIED
+                VoiceSessionState.UNAVAILABLE -> OrbVisualState.UNAVAILABLE
+                VoiceSessionState.PAUSED,
+                VoiceSessionState.ERROR,
+                -> OrbVisualState.ERROR
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OrbVisualState.IDLE)
 
     init {
         viewModelScope.launch {
@@ -140,7 +192,7 @@ class VivaViewModel(
                 level = AuditLevel.INFO,
                 module = "app",
                 code = "SESSION_INIT",
-                message = "viva v0.3.0 initialized (Phase 3 AI Chat & Memory)",
+                message = "viva v0.4.0 initialized (Phase 4 Voice & Speech)",
             )
         }
     }
@@ -151,39 +203,38 @@ class VivaViewModel(
 
     fun startNewChat(openComposer: Boolean = false) {
         cancelActiveGeneration()
+        lastVoiceFailedAssistantId = null
         _activeConversationId.value = null
         _showMissingProviderPrompt.value = false
         _contextOverflowMessageId.value = null
         _composerOpen.value = openComposer
-        resetVoiceToIdle()
         persistSessionFocus(null, openComposer)
     }
 
     fun selectConversation(conversationId: String) {
         if (_activeConversationId.value != conversationId) {
             cancelActiveGeneration()
+            lastVoiceFailedAssistantId = null
         }
         _activeConversationId.value = conversationId
         _composerOpen.value = true
         _showMissingProviderPrompt.value = false
         _contextOverflowMessageId.value = null
-        resetVoiceToIdle()
         persistSessionFocus(conversationId, true)
     }
 
     fun openComposer() {
         _composerOpen.value = true
-        resetVoiceToIdle()
         persistSessionFocus(_activeConversationId.value, true)
     }
 
     fun returnToIdleHome() {
         cancelActiveGeneration()
+        lastVoiceFailedAssistantId = null
         _activeConversationId.value = null
         _composerOpen.value = false
         _showMissingProviderPrompt.value = false
         _contextOverflowMessageId.value = null
-        resetVoiceToIdle()
         persistSessionFocus(null, false)
     }
 
@@ -196,6 +247,16 @@ class VivaViewModel(
         _composerText.value = prompt
         _composerOpen.value = true
         scheduleDraftPersistence(prompt)
+    }
+
+    fun applyVoiceDraftAndOpenChat(draft: String) {
+        val cleaned = draft.trim()
+        if (cleaned.isNotEmpty()) {
+            _composerText.value = cleaned
+            scheduleDraftPersistence(cleaned)
+        }
+        _composerOpen.value = true
+        persistSessionFocus(_activeConversationId.value, true)
     }
 
     fun dismissMissingProviderPrompt() {
@@ -225,6 +286,7 @@ class VivaViewModel(
 
             _showMissingProviderPrompt.value = false
             _contextOverflowMessageId.value = null
+            lastVoiceFailedAssistantId = null
 
             val turn = conversationRepository.createTurnForSend(
                 conversationId = _activeConversationId.value,
@@ -253,6 +315,81 @@ class VivaViewModel(
             )
         }
     }
+
+    private suspend fun submitVoiceTranscriptAndAwaitReply(transcript: String): VoiceAiTurnOutcome {
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty()) return VoiceAiTurnOutcome.Cancelled
+
+        val handle = providerStore.getActiveProviderHandle()
+        if (handle == null) {
+            applyVoiceDraftAndOpenChat(cleaned)
+            return VoiceAiTurnOutcome.MissingProvider
+        }
+
+        val failedIdToRetry = lastVoiceFailedAssistantId
+        val targetInfo = if (failedIdToRetry != null) {
+            val regen = conversationRepository.prepareAssistantRegeneration(
+                assistantMessageId = failedIdToRetry,
+                modelId = handle.config.modelId,
+            )
+            if (regen != null) {
+                QuadTurnTarget(
+                    conversationId = regen.conversationId,
+                    assistantMessageId = regen.assistantMessageId,
+                    userOrderIndex = regen.targetUserOrderIndex,
+                    version = regen.newVersionNumber,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        } ?: run {
+            val turn = conversationRepository.createTurnForSend(
+                conversationId = _activeConversationId.value,
+                userText = cleaned,
+                providerId = handle.config.id,
+                providerName = handle.config.displayName,
+                modelId = handle.config.modelId,
+            )
+            _activeConversationId.value = turn.conversationId
+            _composerOpen.value = true
+            settingsStore.saveSessionFocus(turn.conversationId, true)
+            QuadTurnTarget(
+                conversationId = turn.conversationId,
+                assistantMessageId = turn.assistantMessageId,
+                userOrderIndex = turn.userOrderIndex,
+                version = 1,
+            )
+        }
+
+        val outcomeDeferred = CompletableDeferred<VoiceAiTurnOutcome>()
+        launchAssistantStream(
+            conversationId = targetInfo.conversationId,
+            assistantMessageId = targetInfo.assistantMessageId,
+            targetUserOrderIndex = targetInfo.userOrderIndex,
+            versionNumber = targetInfo.version,
+            totalVersions = targetInfo.version,
+            handle = handle,
+            charBudget = ContextWindowBuilder.DEFAULT_CHAR_BUDGET,
+            forceCompactSummary = false,
+            outcomeDeferred = outcomeDeferred,
+        )
+
+        val outcome = outcomeDeferred.await()
+        lastVoiceFailedAssistantId = when (outcome) {
+            is VoiceAiTurnOutcome.Failed, VoiceAiTurnOutcome.Cancelled -> targetInfo.assistantMessageId
+            else -> null
+        }
+        return outcome
+    }
+
+    private data class QuadTurnTarget(
+        val conversationId: String,
+        val assistantMessageId: String,
+        val userOrderIndex: Int,
+        val version: Int,
+    )
 
     fun stopGenerating() {
         activeStreamJob?.cancel()
@@ -332,6 +469,7 @@ class VivaViewModel(
         handle: ActiveProviderHandle,
         charBudget: Int,
         forceCompactSummary: Boolean,
+        outcomeDeferred: CompletableDeferred<VoiceAiTurnOutcome>? = null,
     ) {
         activeStreamJob?.cancel()
         activeStreamJob = viewModelScope.launch {
@@ -449,12 +587,13 @@ class VivaViewModel(
                             val finalText = event.fullText.ifEmpty { accumulated.toString() }
                             terminalRecorded = true
                             if (finalText.isBlank()) {
+                                val msg = "Provider completed without returning any message text."
                                 conversationRepository.finishAssistantTurn(
                                     conversationId = conversationId,
                                     assistantMessageId = assistantMessageId,
                                     content = "",
                                     state = MessageState.FAILED,
-                                    errorMessage = "Provider completed without returning any message text.",
+                                    errorMessage = msg,
                                     errorCode = null,
                                     modelId = handle.config.modelId,
                                     versionNumber = versionNumber,
@@ -466,6 +605,7 @@ class VivaViewModel(
                                     code = "CHAT_EMPTY_RESPONSE",
                                     message = "${handle.config.displayName}/${handle.config.modelId} returned empty response",
                                 )
+                                outcomeDeferred?.complete(VoiceAiTurnOutcome.Failed(msg))
                             } else {
                                 conversationRepository.finishAssistantTurn(
                                     conversationId = conversationId,
@@ -484,6 +624,7 @@ class VivaViewModel(
                                     code = "CHAT_COMPLETED",
                                     message = "Completed reply (${finalText.length} chars, stream=${event.usedStreaming}) via ${handle.config.displayName}/${handle.config.modelId}",
                                 )
+                                outcomeDeferred?.complete(VoiceAiTurnOutcome.Completed(conversationId, finalText))
                             }
                         }
                         is ChatStreamEvent.Failed -> {
@@ -511,23 +652,29 @@ class VivaViewModel(
                                 code = if (event.isContextLengthExceeded) "CHAT_CONTEXT_LIMIT" else "CHAT_FAILED",
                                 message = errorMsg,
                             )
+                            outcomeDeferred?.complete(VoiceAiTurnOutcome.Failed(errorMsg))
                         }
                     }
                 }
 
-                // Fallback safeguard if flow closed without emitting Completed or Failed
                 if (!terminalRecorded) {
                     val partial = accumulated.toString()
+                    val ok = partial.isNotBlank()
+                    val errMsg = if (ok) null else "Connection closed before a response completed."
                     conversationRepository.finishAssistantTurn(
                         conversationId = conversationId,
                         assistantMessageId = assistantMessageId,
                         content = partial,
-                        state = if (partial.isNotBlank()) MessageState.COMPLETED else MessageState.FAILED,
-                        errorMessage = if (partial.isNotBlank()) null else "Connection closed before a response completed.",
+                        state = if (ok) MessageState.COMPLETED else MessageState.FAILED,
+                        errorMessage = errMsg,
                         errorCode = null,
                         modelId = handle.config.modelId,
                         versionNumber = versionNumber,
                         totalVersions = totalVersions,
+                    )
+                    outcomeDeferred?.complete(
+                        if (ok) VoiceAiTurnOutcome.Completed(conversationId, partial)
+                        else VoiceAiTurnOutcome.Failed(errMsg ?: "Connection closed"),
                     )
                 }
             } catch (ce: CancellationException) {
@@ -555,6 +702,7 @@ class VivaViewModel(
                         )
                     }
                 }
+                outcomeDeferred?.complete(VoiceAiTurnOutcome.Cancelled)
                 throw ce
             } catch (t: Throwable) {
                 if (!terminalRecorded) {
@@ -577,6 +725,7 @@ class VivaViewModel(
                             code = "CHAT_UNEXPECTED_ERROR",
                             message = msg,
                         )
+                        outcomeDeferred?.complete(VoiceAiTurnOutcome.Failed(msg))
                     }
                 }
             } finally {
@@ -605,6 +754,7 @@ class VivaViewModel(
                 val job = activeStreamJob
                 job?.cancel()
                 job?.join()
+                lastVoiceFailedAssistantId = null
             }
             conversationRepository.deleteConversation(id)
             if (_activeConversationId.value == id) {
@@ -638,36 +788,136 @@ class VivaViewModel(
         return filename to markdown
     }
 
-    fun setOrbState(state: OrbVisualState, message: String? = null) {
-        _orbState.value = state
-        _voiceStatusMessage.value = message
-        if (state != OrbVisualState.LISTENING) {
-            _voiceRmsDb.value = 0f
+    // ---- Phase 4 Voice Conversation Actions ----
+
+    fun onVoiceScreenEntered() = voiceController.onVoiceScreenEntered()
+
+    fun onVoiceScreenLeft() = voiceController.onVoiceScreenLeft()
+
+    fun onAppForegroundChanged(inForeground: Boolean) = voiceController.onAppForegroundChanged(inForeground)
+
+    fun onVoicePermissionResult(granted: Boolean) = voiceController.onPermissionResult(granted)
+
+    fun onVoiceMicOrBargeInTapped() = voiceController.onMicOrBargeInTapped()
+
+    fun cancelVoiceListening() = voiceController.cancelListening()
+
+    fun stopVoiceSpeaking() = voiceController.stopSpeaking()
+
+    fun stopVoiceAiGeneration() = voiceController.stopGeneratingAi()
+
+    fun stopContinuousVoiceSession() = voiceController.stopContinuousSession()
+
+    fun updateVoiceEditableTranscript(text: String) = voiceController.updateEditableTranscript(text)
+
+    fun sendVoiceEditedTranscript() = voiceController.sendEditedTranscript()
+
+    fun retryVoiceAiTurn() = voiceController.retryLastAiTranscript()
+
+    fun readPendingCodeBlockAloud() = voiceController.readPendingCodeBlockAloud()
+
+    fun switchVoiceToTypedChat() = voiceController.switchToTypedChat()
+
+    fun openProvidersFromVoiceError() = voiceController.openProvidersFromVoiceError()
+
+    fun setSpeakResponses(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setSpeakResponses(enabled)
+            if (!enabled) ttsSpeechManager.stopSpeaking()
+            auditLogRepository.record(
+                AuditLevel.INFO,
+                "voice",
+                "VOICE_PREF_SPEAK",
+                "Set speakResponses=$enabled",
+            )
         }
     }
 
-    fun updateVoiceRms(rmsDb: Float) {
-        _voiceRmsDb.value = rmsDb.coerceIn(0f, 12f)
+    fun setAutoSendVoice(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoSendAfterRecognition(enabled)
+            auditLogRepository.record(
+                AuditLevel.INFO,
+                "voice",
+                "VOICE_PREF_AUTOSEND",
+                "Set autoSendAfterRecognition=$enabled",
+            )
+        }
     }
 
-    fun onVoiceTranscript(text: String) {
-        val cleaned = text.trim()
-        if (cleaned.isNotEmpty()) {
-            _composerText.value = cleaned
-            _composerOpen.value = true
-            scheduleDraftPersistence(cleaned)
-            persistSessionFocus(_activeConversationId.value, true)
-            viewModelScope.launch {
-                auditLogRepository.record(
-                    level = AuditLevel.SUCCESS,
-                    module = "voice",
-                    code = "STT_RESULT",
-                    message = "Captured speech transcript (${cleaned.length} chars) into composer",
-                )
+    fun setVoiceLanguage(language: VoiceLanguageOption) {
+        viewModelScope.launch {
+            settingsStore.setVoiceLanguage(language)
+            val updated = preferences.value.voice.copy(language = language)
+            ttsSpeechManager.refreshLanguageSupport(updated)
+            auditLogRepository.record(
+                AuditLevel.INFO,
+                "voice",
+                "VOICE_PREF_LANG",
+                "Set voiceLanguage=${language.id}",
+            )
+        }
+    }
+
+    fun setSelectedTtsVoiceName(voiceName: String?) {
+        viewModelScope.launch {
+            settingsStore.setSelectedTtsVoiceName(voiceName)
+            val updated = preferences.value.voice.copy(selectedTtsVoiceName = voiceName)
+            ttsSpeechManager.refreshLanguageSupport(updated)
+            auditLogRepository.record(
+                AuditLevel.INFO,
+                "voice",
+                "VOICE_PREF_TTS_VOICE",
+                "Selected TTS voice=${voiceName ?: "default"}",
+            )
+        }
+    }
+
+    fun setVoiceSpeechRate(rate: Float) {
+        viewModelScope.launch {
+            settingsStore.setSpeechRate(rate)
+        }
+    }
+
+    fun setVoicePitch(pitch: Float) {
+        viewModelScope.launch {
+            settingsStore.setPitch(pitch)
+        }
+    }
+
+    fun setContinuousVoiceMode(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setContinuousVoiceMode(enabled)
+            if (!enabled) {
+                voiceController.stopContinuousSession()
             }
+            auditLogRepository.record(
+                AuditLevel.INFO,
+                "voice",
+                "VOICE_PREF_CONTINUOUS",
+                "Set continuousMode=$enabled",
+            )
         }
-        resetVoiceToIdle()
     }
+
+    fun refreshTtsSupport() {
+        ttsSpeechManager.ensureInitialized(preferences.value.voice)
+        ttsSpeechManager.refreshLanguageSupport(preferences.value.voice)
+    }
+
+    fun previewTtsSettings() {
+        val current = preferences.value.voice
+        ttsSpeechManager.ensureInitialized(current)
+        ttsSpeechManager.previewSettings(current)
+    }
+
+    fun stopTtsPreview() {
+        ttsSpeechManager.stopSpeaking()
+    }
+
+    fun buildInstallTtsDataIntent(): Intent = ttsSpeechManager.buildInstallVoiceDataIntent()
+
+    fun isSpeechRecognitionAvailable(): Boolean = voiceSpeechEngine.isRecognitionAvailable()
 
     fun logVoiceEvent(level: AuditLevel, code: String, message: String) {
         viewModelScope.launch {
@@ -681,11 +931,7 @@ class VivaViewModel(
         }
     }
 
-    fun resetVoiceToIdle() {
-        _orbState.value = OrbVisualState.IDLE
-        _voiceStatusMessage.value = null
-        _voiceRmsDb.value = 0f
-    }
+    // ---- General Preferences ----
 
     fun setReducedMotion(enabled: Boolean) {
         viewModelScope.launch {
@@ -771,6 +1017,10 @@ class VivaViewModel(
 
     override fun onCleared() {
         activeStreamJob?.cancel()
+        voiceSpeechEngine.cancelAndRelease()
+        ttsSpeechManager.shutdown()
+        audioFocusController.unregisterDeviceRoutingMonitor()
+        audioFocusController.abandonFocus()
         super.onCleared()
     }
 
@@ -787,6 +1037,9 @@ class VivaViewModel(
                 settingsStore = container.settingsStore,
                 providerStore = container.providerRepository,
                 adapterRegistry = container.providerAdapterRegistry,
+                voiceSpeechEngine = container.voiceSpeechEngine,
+                ttsSpeechManager = container.ttsSpeechManager,
+                audioFocusController = container.audioFocusController,
             ) as T
         }
     }

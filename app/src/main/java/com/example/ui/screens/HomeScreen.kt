@@ -1,19 +1,11 @@
 package com.example.ui.screens
 
-import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -107,7 +99,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.local.entity.ConversationSummaryEntity
@@ -132,6 +123,7 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     viewModel: VivaViewModel,
     providerViewModel: ProviderViewModel,
+    onOpenVoiceAssistant: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenProviderSettings: () -> Unit,
 ) {
@@ -149,8 +141,7 @@ fun HomeScreen(
     val composerOpen by viewModel.composerOpen.collectAsStateWithLifecycle()
     val composerText by viewModel.composerText.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
-    val voiceStatusMessage by viewModel.voiceStatusMessage.collectAsStateWithLifecycle()
-    val voiceRmsDb by viewModel.voiceRmsDb.collectAsStateWithLifecycle()
+    val voiceUiState by viewModel.voiceUiState.collectAsStateWithLifecycle()
     val showMissingProviderPrompt by viewModel.showMissingProviderPrompt.collectAsStateWithLifecycle()
     val activeGeneration by viewModel.activeGeneration.collectAsStateWithLifecycle()
     val contextOverflowMessageId by viewModel.contextOverflowMessageId.collectAsStateWithLifecycle()
@@ -160,155 +151,15 @@ fun HomeScreen(
     var pendingExportConversationId by remember { mutableStateOf<String?>(null) }
     var showPhase5FileDialog by remember { mutableStateOf(false) }
 
-    // Manage SpeechRecognizer cleanly and release on dispose
-    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
-
-    fun stopAndReleaseSpeech() {
-        runCatching {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
-        }
-        speechRecognizer = null
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            stopAndReleaseSpeech()
-            viewModel.resetVoiceToIdle()
-        }
-    }
-
-    fun startRealVoiceRecognition() {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            viewModel.setOrbState(
-                OrbVisualState.UNAVAILABLE,
-                context.getString(R.string.voice_unavailable),
-            )
-            viewModel.logVoiceEvent(
-                AuditLevel.ERROR,
-                "STT_UNAVAILABLE",
-                "SpeechRecognizer unavailable on this device",
-            )
-            return
-        }
-
-        stopAndReleaseSpeech()
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-        speechRecognizer = recognizer
-
-        recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                viewModel.setOrbState(OrbVisualState.LISTENING, context.getString(R.string.voice_listening))
-            }
-
-            override fun onBeginningOfSpeech() {}
-
-            override fun onRmsChanged(rmsdB: Float) {
-                viewModel.updateVoiceRms(rmsdB)
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) {}
-
-            override fun onEndOfSpeech() {
-                viewModel.setOrbState(OrbVisualState.PROCESSING, context.getString(R.string.voice_processing))
-            }
-
-            override fun onError(error: Int) {
-                stopAndReleaseSpeech()
-                val label = when (error) {
-                    SpeechRecognizer.ERROR_AUDIO -> "Audio recording error"
-                    SpeechRecognizer.ERROR_CLIENT -> "Client error"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
-                    SpeechRecognizer.ERROR_NETWORK -> "Network required for speech recognition"
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech network timeout"
-                    SpeechRecognizer.ERROR_NO_MATCH -> "No speech recognized. Try again."
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer busy"
-                    SpeechRecognizer.ERROR_SERVER -> "Speech service error"
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Listening timed out"
-                    else -> "Speech error ($error)"
-                }
-                viewModel.setOrbState(OrbVisualState.ERROR, label)
-                viewModel.logVoiceEvent(AuditLevel.ERROR, "STT_ERROR_$error", label)
-            }
-
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val top = matches?.firstOrNull().orEmpty()
-                stopAndReleaseSpeech()
-                if (top.isBlank()) {
-                    viewModel.setOrbState(OrbVisualState.ERROR, "No speech detected.")
-                } else {
-                    viewModel.onVoiceTranscript(top)
-                }
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                if (!partial.isNullOrBlank()) {
-                    viewModel.setOrbState(OrbVisualState.LISTENING, partial)
-                }
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        }
-        viewModel.setOrbState(OrbVisualState.LISTENING, context.getString(R.string.voice_listening))
-        viewModel.logVoiceEvent(AuditLevel.WORKING, "STT_STARTED", "Started native SpeechRecognizer session")
-        recognizer.startListening(intent)
-    }
-
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            viewModel.logVoiceEvent(AuditLevel.SUCCESS, "MIC_GRANTED", "RECORD_AUDIO permission granted")
-            startRealVoiceRecognition()
-        } else {
-            viewModel.setOrbState(
-                OrbVisualState.DENIED,
-                context.getString(R.string.voice_permission_needed),
-            )
-            viewModel.logVoiceEvent(AuditLevel.ERROR, "MIC_DENIED", "RECORD_AUDIO permission denied by user")
-        }
-    }
-
-    fun triggerVoiceAction() {
+    fun openVoiceMode() {
         if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        if (orbState == OrbVisualState.LISTENING || orbState == OrbVisualState.PROCESSING) {
-            stopAndReleaseSpeech()
-            viewModel.resetVoiceToIdle()
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            startRealVoiceRecognition()
-        } else {
-            viewModel.setOrbState(OrbVisualState.REQUESTING_PERMISSION, "Requesting microphone access…")
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        onOpenVoiceAssistant()
     }
 
-    BackHandler(enabled = drawerState.isOpen || composerOpen || orbState != OrbVisualState.IDLE) {
+    BackHandler(enabled = drawerState.isOpen || composerOpen) {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
-            orbState == OrbVisualState.LISTENING -> {
-                stopAndReleaseSpeech()
-                viewModel.resetVoiceToIdle()
-            }
-            else -> {
-                stopAndReleaseSpeech()
-                viewModel.returnToIdleHome()
-            }
+            else -> viewModel.returnToIdleHome()
         }
     }
 
@@ -414,14 +265,12 @@ fun HomeScreen(
                             scope.launch { drawerState.open() }
                         },
                         onWordmarkClick = {
-                            stopAndReleaseSpeech()
                             viewModel.returnToIdleHome()
                         },
                         onExportClick = {
                             activeConversationId?.let { pendingExportConversationId = it }
                         },
                         onSettingsClick = {
-                            stopAndReleaseSpeech()
                             onOpenSettings()
                         },
                     )
@@ -453,12 +302,12 @@ fun HomeScreen(
                                     ) {
                                         AssistantOrbSection(
                                             state = orbState,
-                                            rmsDb = voiceRmsDb,
+                                            rmsDb = voiceUiState.rmsDb,
                                             reducedMotion = prefs.reducedMotion,
-                                            statusMessage = voiceStatusMessage,
+                                            statusMessage = voiceUiState.statusHeadline.takeIf { it.isNotBlank() },
                                             onStopVoice = {
-                                                stopAndReleaseSpeech()
-                                                viewModel.resetVoiceToIdle()
+                                                viewModel.cancelVoiceListening()
+                                                viewModel.stopVoiceSpeaking()
                                             },
                                         )
                                     }
@@ -585,7 +434,7 @@ fun HomeScreen(
                                     if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showPhase5FileDialog = true
                                 },
-                                onVoiceClick = ::triggerVoiceAction,
+                                onVoiceClick = ::openVoiceMode,
                             )
                         } else {
                             ComposerBar(
@@ -595,7 +444,7 @@ fun HomeScreen(
                                 isListening = orbState == OrbVisualState.LISTENING,
                                 canCollapseToOrb = activeConversationId == null && activeMessages.isEmpty(),
                                 onAttachClick = { showPhase5FileDialog = true },
-                                onVoiceClick = ::triggerVoiceAction,
+                                onVoiceClick = ::openVoiceMode,
                                 onSendClick = {
                                     if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.submitCurrentMessage()
@@ -605,7 +454,6 @@ fun HomeScreen(
                                     viewModel.stopGenerating()
                                 },
                                 onCollapseToOrb = {
-                                    stopAndReleaseSpeech()
                                     viewModel.returnToIdleHome()
                                 },
                             )

@@ -107,6 +107,7 @@ fun sanitizeExportFilename(title: String): String {
 
 object VivaRoutes {
     const val HOME = "home"
+    const val VOICE = "voice"
     const val SETTINGS = "settings"
     const val SETTINGS_PROVIDER = "settings/provider"
     const val SETTINGS_VOICE = "settings/voice"

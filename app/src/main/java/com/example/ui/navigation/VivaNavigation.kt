@@ -1,9 +1,15 @@
 package com.example.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.domain.model.VivaRoutes
 import com.example.ui.screens.AboutVivaScreen
 import com.example.ui.screens.AiProvidersScreen
@@ -12,7 +18,8 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionsHubScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SkillsPhaseScreen
-import com.example.ui.screens.VoiceDiagnosticsScreen
+import com.example.ui.screens.VoiceAssistantScreen
+import com.example.ui.screens.VoiceSettingsScreen
 import com.example.ui.viewmodel.ProviderViewModel
 import com.example.ui.viewmodel.VivaViewModel
 
@@ -22,6 +29,21 @@ fun VivaNavGraph(
     providerViewModel: ProviderViewModel,
 ) {
     val navController = rememberNavController()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onAppForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     NavHost(
         navController = navController,
@@ -31,8 +53,35 @@ fun VivaNavGraph(
             HomeScreen(
                 viewModel = viewModel,
                 providerViewModel = providerViewModel,
+                onOpenVoiceAssistant = { navController.navigate("${VivaRoutes.VOICE}?autoStart=true") },
                 onOpenSettings = { navController.navigate(VivaRoutes.SETTINGS) },
                 onOpenProviderSettings = { navController.navigate(VivaRoutes.SETTINGS_PROVIDER) },
+            )
+        }
+
+        composable(
+            route = "${VivaRoutes.VOICE}?autoStart={autoStart}",
+            arguments = listOf(
+                navArgument("autoStart") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
+        ) { backStackEntry ->
+            val autoStart = backStackEntry.arguments?.getBoolean("autoStart") ?: false
+            VoiceAssistantScreen(
+                viewModel = viewModel,
+                providerViewModel = providerViewModel,
+                autoStartListening = autoStart,
+                onBack = { navController.popBackStack() },
+                onSwitchToTextChat = {
+                    val popped = navController.popBackStack(VivaRoutes.HOME, inclusive = false)
+                    if (!popped) {
+                        navController.navigate(VivaRoutes.HOME)
+                    }
+                },
+                onOpenVoiceSettings = { navController.navigate(VivaRoutes.SETTINGS_VOICE) },
+                onOpenProviders = { navController.navigate(VivaRoutes.SETTINGS_PROVIDER) },
             )
         }
 
@@ -58,7 +107,7 @@ fun VivaNavGraph(
         }
 
         composable(VivaRoutes.SETTINGS_VOICE) {
-            VoiceDiagnosticsScreen(
+            VoiceSettingsScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
             )

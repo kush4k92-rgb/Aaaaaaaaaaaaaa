@@ -13,6 +13,12 @@ import com.example.data.repository.ProviderStore
 import com.example.data.repository.SettingsStore
 import com.example.data.security.AndroidKeystoreCredentialVault
 import com.example.data.security.CredentialVault
+import com.example.data.voice.AndroidAudioFocusController
+import com.example.data.voice.AndroidTtsSpeechManager
+import com.example.data.voice.AndroidVoiceSpeechEngine
+import com.example.data.voice.AudioFocusController
+import com.example.data.voice.TtsSpeechManager
+import com.example.data.voice.VoiceSpeechEngine
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
@@ -70,5 +76,17 @@ class AppContainer(context: Context) {
             context = appContext,
             credentialVault = credentialVault,
         )
+    }
+
+    val voiceSpeechEngine: VoiceSpeechEngine by lazy {
+        AndroidVoiceSpeechEngine(appContext)
+    }
+
+    val ttsSpeechManager: TtsSpeechManager by lazy {
+        AndroidTtsSpeechManager(appContext)
+    }
+
+    val audioFocusController: AudioFocusController by lazy {
+        AndroidAudioFocusController(appContext)
     }
 }

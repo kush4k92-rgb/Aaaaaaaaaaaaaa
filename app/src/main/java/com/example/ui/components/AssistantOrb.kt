@@ -267,7 +267,7 @@ fun AssistantOrbCanvas(
 }
 
 @Composable
-private fun VoiceWaveformStrip(
+fun VoiceWaveformStrip(
     color: Color,
     rmsDb: Float,
     reducedMotion: Boolean,
