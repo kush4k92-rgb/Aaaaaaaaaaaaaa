@@ -7,17 +7,26 @@
     <string name="cd_assistant_orb">viva assistant status orb</string>
     <string name="cd_chat_action">Open chat composer</string>
     <string name="cd_attach_file">Attach a file</string>
+    <string name="cd_attach_file_phase5">File upload, available in Phase 5</string>
     <string name="cd_voice_mic">Start voice input</string>
     <string name="cd_stop_voice">Stop voice</string>
     <string name="cd_send_message">Send message</string>
+    <string name="cd_stop_generating">Stop generating</string>
+    <string name="cd_back_to_orb">Back to orb</string>
     <string name="cd_copy_message">Copy message</string>
+    <string name="cd_copy_code">Copy code block</string>
+    <string name="cd_regenerate_response">Regenerate response</string>
+    <string name="cd_previous_version">Previous response version</string>
+    <string name="cd_next_version">Next response version</string>
+    <string name="cd_export_chat">Export chat as Markdown</string>
+    <string name="cd_chat_options">Conversation actions</string>
     <string name="cd_remove_attachment">Remove attached file</string>
     <string name="cd_rename_chat">Rename chat</string>
     <string name="cd_delete_chat">Delete chat</string>
     <string name="cd_clear_search">Clear search</string>
 
     <string name="home_greeting">How can I help?</string>
-    <string name="home_subtitle">Phase 2 · Provider vault ready</string>
+    <string name="home_subtitle">Phase 3 · Chat &amp; persistent memory</string>
     <string name="voice_listening">Listening…</string>
     <string name="voice_speaking">Speaking…</string>
     <string name="voice_processing">Processing…</string>
@@ -28,20 +37,40 @@
     <string name="action_chat">Chat</string>
     <string name="action_file">File</string>
     <string name="action_voice">Voice</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_compact_retry">Compact &amp; Retry</string>
+    <string name="action_export_markdown">Export (.md)</string>
+    <string name="available_phase_5_short">Available in Phase 5</string>
 
     <string name="drawer_new_chat">New Chat</string>
     <string name="drawer_search_hint">Search chats…</string>
     <string name="drawer_recent_chats">Recent chats</string>
     <string name="drawer_empty_title">No chats yet</string>
-    <string name="drawer_empty_body">Start a conversation using Chat, File, or Voice.</string>
+    <string name="drawer_empty_body">Start a conversation using Chat or Voice.</string>
     <string name="drawer_no_matches">No matching chats</string>
 
     <string name="composer_placeholder">Message viva…</string>
     <string name="composer_no_provider_title">No AI provider configured</string>
-    <string name="composer_no_provider_body">Your message is saved locally. Add an OpenAI-compatible provider in Settings → AI Providers. Live chat starts in Phase 3.</string>
+    <string name="composer_no_provider_body">Configure and activate an AI provider in Settings → AI Providers to start chatting.</string>
     <string name="composer_open_provider">AI Providers</string>
 
-    <string name="file_pending_note">Attached locally. Content analysis activates once an AI provider and file pipeline are configured.</string>
+    <string name="empty_chat_title">Start a conversation</string>
+    <string name="empty_chat_no_provider_subtitle">Configure an AI provider in Settings before sending, or try drafting a starter prompt below.</string>
+    <string name="jump_to_latest">Jump to latest</string>
+
+    <string name="configure_provider_dialog_title">Configure AI Provider</string>
+    <string name="configure_provider_dialog_body">No active AI provider is configured yet. Your typed draft is preserved. Open AI Providers to add or activate one?</string>
+
+    <string name="phase5_file_dialog_title">Available in Phase 5</string>
+    <string name="phase5_file_dialog_body">File upload, text extraction, and document analysis will be added in Phase 5. Text chat and conversation memory are active now.</string>
+
+    <string name="export_dialog_title">Export conversation?</string>
+    <string name="export_dialog_body">Create a Markdown export for “%1$s” and share it using Android Share? Secret patterns are automatically redacted.</string>
+    <string name="export_dialog_confirm">Export</string>
+
+    <string name="external_link_title">Open external link?</string>
+    <string name="external_link_body">Confirm you want to open this link from the assistant reply in your browser:</string>
+    <string name="external_link_open">Open link</string>
 
     <string name="dialog_rename_title">Rename chat</string>
     <string name="dialog_rename_label">Chat title</string>
@@ -67,7 +96,7 @@
     <string name="settings_skills_title">Skills</string>
     <string name="settings_skills_subtitle">Versioned skill package registry · Phase 10</string>
     <string name="settings_about_title">About viva</string>
-    <string name="settings_about_subtitle">v0.2.0 · Phase 2 AI Providers</string>
+    <string name="settings_about_subtitle">v0.3.0 · Phase 3 Chat &amp; Memory</string>
 
     <string name="pref_reduced_motion">Reduced motion</string>
     <string name="pref_reduced_motion_desc">Minimize orb rings and transition animations</string>

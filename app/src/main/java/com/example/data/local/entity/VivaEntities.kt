@@ -14,6 +14,12 @@ data class ConversationEntity(
     @ColumnInfo(name = "updated_at") val updatedAt: Long,
     val summary: String? = null,
     @ColumnInfo(name = "is_pinned") val isPinned: Boolean = false,
+    @ColumnInfo(name = "provider_id") val providerId: String? = null,
+    @ColumnInfo(name = "provider_name") val providerName: String? = null,
+    @ColumnInfo(name = "model_id") val modelId: String? = null,
+    @ColumnInfo(name = "latest_message_preview") val latestMessagePreview: String? = null,
+    @ColumnInfo(name = "is_archived") val isArchived: Boolean = false,
+    @ColumnInfo(name = "summarized_until_order") val summarizedUntilOrder: Int = 0,
 )
 
 @Entity(
@@ -26,7 +32,10 @@ data class ConversationEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("conversation_id")],
+    indices = [
+        Index("conversation_id"),
+        Index(value = ["conversation_id", "order_index"]),
+    ],
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -37,7 +46,66 @@ data class MessageEntity(
     @ColumnInfo(name = "attachment_mime") val attachmentMime: String? = null,
     @ColumnInfo(name = "attachment_size") val attachmentSize: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
-    val status: String = "SAVED_LOCAL",
+    val status: String = "COMPLETED",
+    @ColumnInfo(name = "order_index") val orderIndex: Int = 0,
+    @ColumnInfo(name = "error_message") val errorMessage: String? = null,
+    @ColumnInfo(name = "error_code") val errorCode: Int? = null,
+    @ColumnInfo(name = "token_estimate") val tokenEstimate: Int? = null,
+    @ColumnInfo(name = "active_version") val activeVersion: Int = 1,
+    @ColumnInfo(name = "total_versions") val totalVersions: Int = 1,
+)
+
+@Entity(
+    tableName = "message_versions",
+    foreignKeys = [
+        ForeignKey(
+            entity = MessageEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["message_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = ConversationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["conversation_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index("message_id"),
+        Index("conversation_id"),
+    ],
+)
+data class MessageVersionEntity(
+    @PrimaryKey val id: String,
+    @ColumnInfo(name = "message_id") val messageId: String,
+    @ColumnInfo(name = "conversation_id") val conversationId: String,
+    @ColumnInfo(name = "version_number") val versionNumber: Int,
+    val content: String,
+    val status: String,
+    @ColumnInfo(name = "error_message") val errorMessage: String? = null,
+    @ColumnInfo(name = "model_id") val modelId: String? = null,
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
+@Entity(
+    tableName = "conversation_summaries",
+    foreignKeys = [
+        ForeignKey(
+            entity = ConversationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["conversation_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class ConversationSummaryEntity(
+    @PrimaryKey @ColumnInfo(name = "conversation_id") val conversationId: String,
+    @ColumnInfo(name = "summary_text") val summaryText: String,
+    @ColumnInfo(name = "covered_until_order") val coveredUntilOrder: Int,
+    @ColumnInfo(name = "source_message_count") val sourceMessageCount: Int,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "is_local_extractive") val isLocalExtractive: Boolean = true,
 )
 
 @Entity(tableName = "audit_logs")

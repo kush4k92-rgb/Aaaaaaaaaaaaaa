@@ -1,22 +1,49 @@
 package com.example.data.repository
 
+import androidx.room.withTransaction
 import com.example.core.logging.LogRedactor
+import com.example.data.local.VivaDatabase
 import com.example.data.local.dao.AuditLogDao
 import com.example.data.local.dao.ConversationDao
+import com.example.data.local.dao.ConversationSummaryDao
 import com.example.data.local.dao.MessageDao
+import com.example.data.local.dao.MessageVersionDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.ConversationEntity
+import com.example.data.local.entity.ConversationSummaryEntity
 import com.example.data.local.entity.MessageEntity
-import com.example.domain.model.AttachedFileMeta
+import com.example.data.local.entity.MessageVersionEntity
+import com.example.domain.chat.ContextWindowBuilder
 import com.example.domain.model.AuditLevel
 import com.example.domain.model.MessageRole
+import com.example.domain.model.MessageState
 import com.example.domain.model.deriveChatTitle
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 
+data class SendTurnIds(
+    val conversationId: String,
+    val userMessageId: String,
+    val assistantMessageId: String,
+    val userOrderIndex: Int,
+)
+
+data class RegenerationTarget(
+    val conversationId: String,
+    val assistantMessageId: String,
+    val targetUserOrderIndex: Int,
+    val newVersionNumber: Int,
+)
+
 class ConversationRepository(
+    private val database: VivaDatabase,
     private val conversationDao: ConversationDao,
     private val messageDao: MessageDao,
+    private val messageVersionDao: MessageVersionDao,
+    private val summaryDao: ConversationSummaryDao,
 ) {
     fun observeConversations(query: String): Flow<List<ConversationEntity>> {
         val trimmed = query.trim()
@@ -30,58 +57,275 @@ class ConversationRepository(
     fun observeMessages(conversationId: String): Flow<List<MessageEntity>> =
         messageDao.observeForConversation(conversationId)
 
-    suspend fun createConversation(initialTitle: String = "New Chat"): ConversationEntity {
-        val now = System.currentTimeMillis()
-        val entity = ConversationEntity(
-            id = UUID.randomUUID().toString(),
-            title = initialTitle.ifBlank { "New Chat" },
-            createdAt = now,
-            updatedAt = now,
-        )
-        conversationDao.upsert(entity)
-        return entity
+    fun observeSummary(conversationId: String): Flow<ConversationSummaryEntity?> =
+        summaryDao.observeForConversation(conversationId)
+
+    suspend fun getConversation(conversationId: String): ConversationEntity? =
+        conversationDao.getById(conversationId)
+
+    suspend fun getMessagesSnapshot(conversationId: String): List<MessageEntity> =
+        messageDao.getForConversation(conversationId)
+
+    suspend fun getSummarySnapshot(conversationId: String): ConversationSummaryEntity? =
+        summaryDao.getForConversation(conversationId)
+
+    suspend fun recoverInterruptedTurns() {
+        messageDao.markDanglingInFlightAsCancelled()
     }
 
-    suspend fun saveUserMessage(
+    /**
+     * Atomically creates or updates the conversation and inserts both the user prompt
+     * and the pending assistant response placeholder inside a single Room transaction.
+     */
+    suspend fun createTurnForSend(
         conversationId: String?,
-        content: String,
-        attachment: AttachedFileMeta?,
-    ): String {
+        userText: String,
+        providerId: String?,
+        providerName: String?,
+        modelId: String?,
+    ): SendTurnIds = database.withTransaction {
         val now = System.currentTimeMillis()
+        val cleaned = userText.trim()
+        val preview = cleaned.replace(Regex("\\s+"), " ").take(90)
+
         val targetId = if (conversationId.isNullOrBlank()) {
-            val titleSource = content.ifBlank { attachment?.displayName ?: "New Chat" }
-            val created = ConversationEntity(
-                id = UUID.randomUUID().toString(),
-                title = deriveChatTitle(titleSource),
+            val newId = UUID.randomUUID().toString()
+            val convo = ConversationEntity(
+                id = newId,
+                title = deriveChatTitle(cleaned),
                 createdAt = now,
                 updatedAt = now,
+                providerId = providerId,
+                providerName = providerName,
+                modelId = modelId,
+                latestMessagePreview = preview,
             )
-            conversationDao.upsert(created)
-            created.id
+            conversationDao.upsert(convo)
+            newId
         } else {
             val existing = conversationDao.getById(conversationId)
-            if (existing != null && existing.title == "New Chat") {
-                val titleSource = content.ifBlank { attachment?.displayName ?: "New Chat" }
-                conversationDao.rename(existing.id, deriveChatTitle(titleSource), now)
+            if (existing == null) {
+                val convo = ConversationEntity(
+                    id = conversationId,
+                    title = deriveChatTitle(cleaned),
+                    createdAt = now,
+                    updatedAt = now,
+                    providerId = providerId,
+                    providerName = providerName,
+                    modelId = modelId,
+                    latestMessagePreview = preview,
+                )
+                conversationDao.upsert(convo)
             } else {
-                conversationDao.touch(conversationId, now)
+                if (existing.title == "New Chat") {
+                    conversationDao.rename(existing.id, deriveChatTitle(cleaned), now)
+                }
+                conversationDao.updateActivity(
+                    id = existing.id,
+                    preview = preview,
+                    providerId = providerId,
+                    providerName = providerName,
+                    modelId = modelId,
+                    updatedAt = now,
+                )
             }
             conversationId
         }
 
-        val message = MessageEntity(
-            id = UUID.randomUUID().toString(),
-            conversationId = targetId,
-            role = MessageRole.USER.name,
-            content = content.trim(),
-            attachmentName = attachment?.displayName,
-            attachmentMime = attachment?.mimeType,
-            attachmentSize = attachment?.sizeBytes,
-            createdAt = now,
-            status = "SAVED_LOCAL_NO_PROVIDER",
+        val maxOrder = messageDao.getMaxOrderIndex(targetId)
+        val userOrder = maxOrder + 1
+        val assistantOrder = userOrder + 1
+        val userMsgId = UUID.randomUUID().toString()
+        val assistantMsgId = UUID.randomUUID().toString()
+
+        messageDao.insert(
+            MessageEntity(
+                id = userMsgId,
+                conversationId = targetId,
+                role = MessageRole.USER.name,
+                content = cleaned,
+                createdAt = now,
+                status = MessageState.COMPLETED.name,
+                orderIndex = userOrder,
+                tokenEstimate = ContextWindowBuilder.estimateTokens(cleaned),
+            ),
         )
-        messageDao.insert(message)
-        return targetId
+
+        messageDao.insert(
+            MessageEntity(
+                id = assistantMsgId,
+                conversationId = targetId,
+                role = MessageRole.ASSISTANT.name,
+                content = "",
+                createdAt = now + 1,
+                status = MessageState.SENDING.name,
+                orderIndex = assistantOrder,
+                activeVersion = 1,
+                totalVersions = 1,
+            ),
+        )
+
+        SendTurnIds(
+            conversationId = targetId,
+            userMessageId = userMsgId,
+            assistantMessageId = assistantMsgId,
+            userOrderIndex = userOrder,
+        )
+    }
+
+    /**
+     * Prepares regeneration of an assistant response without duplicating any user message
+     * and without deleting or corrupting subsequent turns in the conversation.
+     */
+    suspend fun prepareAssistantRegeneration(
+        assistantMessageId: String,
+        modelId: String?,
+    ): RegenerationTarget? = database.withTransaction {
+        val current = messageDao.getById(assistantMessageId) ?: return@withTransaction null
+        if (current.role != MessageRole.ASSISTANT.name) return@withTransaction null
+
+        val allMsgs = messageDao.getForConversation(current.conversationId)
+        val targetUser = allMsgs
+            .filter { it.role == MessageRole.USER.name && it.orderIndex < current.orderIndex }
+            .maxByOrNull { it.orderIndex }
+            ?: return@withTransaction null
+
+        val existingVersions = messageVersionDao.getForMessage(current.id)
+        if (existingVersions.isEmpty() && (current.content.isNotBlank() || current.errorMessage != null)) {
+            messageVersionDao.upsert(
+                MessageVersionEntity(
+                    id = UUID.randomUUID().toString(),
+                    messageId = current.id,
+                    conversationId = current.conversationId,
+                    versionNumber = 1,
+                    content = current.content,
+                    status = current.status,
+                    errorMessage = current.errorMessage,
+                    modelId = modelId,
+                    createdAt = current.createdAt,
+                ),
+            )
+        }
+
+        val currentTotal = maxOf(current.totalVersions, existingVersions.maxOfOrNull { it.versionNumber } ?: 1)
+        val nextVersion = currentTotal + 1
+
+        messageDao.updateStateAndContent(
+            id = current.id,
+            content = "",
+            status = MessageState.SENDING.name,
+            errorMessage = null,
+            errorCode = null,
+            tokenEstimate = null,
+            activeVersion = nextVersion,
+            totalVersions = nextVersion,
+        )
+
+        RegenerationTarget(
+            conversationId = current.conversationId,
+            assistantMessageId = current.id,
+            targetUserOrderIndex = targetUser.orderIndex,
+            newVersionNumber = nextVersion,
+        )
+    }
+
+    suspend fun updateStreamingProgress(
+        assistantMessageId: String,
+        partialContent: String,
+        activeVersion: Int,
+        totalVersions: Int,
+    ) {
+        messageDao.updateStateAndContent(
+            id = assistantMessageId,
+            content = partialContent,
+            status = MessageState.STREAMING.name,
+            errorMessage = null,
+            errorCode = null,
+            tokenEstimate = ContextWindowBuilder.estimateTokens(partialContent),
+            activeVersion = activeVersion,
+            totalVersions = totalVersions,
+        )
+    }
+
+    suspend fun finishAssistantTurn(
+        conversationId: String,
+        assistantMessageId: String,
+        content: String,
+        state: MessageState,
+        errorMessage: String?,
+        errorCode: Int?,
+        modelId: String?,
+        versionNumber: Int,
+        totalVersions: Int,
+    ) = database.withTransaction {
+        val now = System.currentTimeMillis()
+        messageDao.updateStateAndContent(
+            id = assistantMessageId,
+            content = content,
+            status = state.name,
+            errorMessage = errorMessage,
+            errorCode = errorCode,
+            tokenEstimate = ContextWindowBuilder.estimateTokens(content),
+            activeVersion = versionNumber,
+            totalVersions = totalVersions,
+        )
+
+        val existingVersion = messageVersionDao.getVersion(assistantMessageId, versionNumber)
+        messageVersionDao.upsert(
+            MessageVersionEntity(
+                id = existingVersion?.id ?: UUID.randomUUID().toString(),
+                messageId = assistantMessageId,
+                conversationId = conversationId,
+                versionNumber = versionNumber,
+                content = content,
+                status = state.name,
+                errorMessage = errorMessage,
+                modelId = modelId,
+                createdAt = existingVersion?.createdAt ?: now,
+            ),
+        )
+
+        val preview = when {
+            content.isNotBlank() -> content.replace(Regex("\\s+"), " ").trim().take(90)
+            errorMessage != null -> errorMessage.take(90)
+            else -> null
+        }
+        if (preview != null) {
+            conversationDao.updateActivity(
+                id = conversationId,
+                preview = preview,
+                providerId = null,
+                providerName = null,
+                modelId = modelId,
+                updatedAt = now,
+            )
+        } else {
+            conversationDao.touch(conversationId, now)
+        }
+    }
+
+    suspend fun selectAssistantVersion(assistantMessageId: String, targetVersion: Int) = database.withTransaction {
+        val current = messageDao.getById(assistantMessageId) ?: return@withTransaction
+        val version = messageVersionDao.getVersion(assistantMessageId, targetVersion) ?: return@withTransaction
+        messageDao.updateStateAndContent(
+            id = current.id,
+            content = version.content,
+            status = version.status,
+            errorMessage = version.errorMessage,
+            errorCode = null,
+            tokenEstimate = ContextWindowBuilder.estimateTokens(version.content),
+            activeVersion = version.versionNumber,
+            totalVersions = current.totalVersions,
+        )
+    }
+
+    suspend fun saveSummary(summary: ConversationSummaryEntity) = database.withTransaction {
+        summaryDao.upsert(summary)
+        conversationDao.updateSummaryCache(
+            id = summary.conversationId,
+            summary = summary.summaryText,
+            untilOrder = summary.coveredUntilOrder,
+        )
     }
 
     suspend fun renameConversation(id: String, newTitle: String) {
@@ -92,6 +336,51 @@ class ConversationRepository(
 
     suspend fun deleteConversation(id: String) {
         conversationDao.deleteById(id)
+    }
+
+    fun formatConversationExport(
+        conversation: ConversationEntity,
+        messages: List<MessageEntity>,
+        summary: ConversationSummaryEntity?,
+    ): String {
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val sb = StringBuilder()
+        sb.append("# ").append(conversation.title).append("\n\n")
+        sb.append("- Exported: ").append(dateFmt.format(Date())).append("\n")
+        if (!conversation.providerName.isNullOrBlank() || !conversation.modelId.isNullOrBlank()) {
+            sb.append("- Provider/Model: ")
+                .append(listOfNotNull(conversation.providerName, conversation.modelId).joinToString(" / "))
+                .append("\n")
+        }
+        sb.append("- Messages: ").append(messages.size).append("\n\n")
+
+        if (summary != null && summary.summaryText.isNotBlank()) {
+            sb.append("> **Context Summary (covers earlier turns):**\n")
+            summary.summaryText.lines().forEach { line ->
+                sb.append("> ").append(LogRedactor.redact(line)).append("\n")
+            }
+            sb.append("\n")
+        }
+
+        sb.append("---\n\n")
+        for (msg in messages) {
+            val roleHeading = when (msg.role) {
+                MessageRole.USER.name -> "User"
+                MessageRole.ASSISTANT.name -> "Assistant"
+                else -> "Note"
+            }
+            val timeStr = dateFmt.format(Date(msg.createdAt))
+            val state = MessageState.fromStored(msg.status)
+            val stateTag = if (state != MessageState.COMPLETED) " [${state.name}]" else ""
+            sb.append("## ").append(roleHeading).append(" (").append(timeStr).append(")").append(stateTag).append("\n\n")
+            if (msg.content.isNotBlank()) {
+                sb.append(LogRedactor.redact(msg.content)).append("\n\n")
+            }
+            if (!msg.errorMessage.isNullOrBlank()) {
+                sb.append("_Error: ").append(LogRedactor.redact(msg.errorMessage)).append("_\n\n")
+            }
+        }
+        return sb.toString().trimEnd() + "\n"
     }
 }
 
@@ -122,8 +411,8 @@ class AuditLogRepository(
     }
 
     fun formatExport(entries: List<AuditLogEntity>): String {
-        if (entries.isEmpty()) return "viva v0.2.0 redacted audit log\n(no entries recorded)"
-        val header = "viva v0.2.0 redacted audit log\nentries=${entries.size}\n---"
+        if (entries.isEmpty()) return "viva v0.3.0 redacted audit log\n(no entries recorded)"
+        val header = "viva v0.3.0 redacted audit log\nentries=${entries.size}\n---"
         val lines = entries.sortedBy { it.timestamp }.map { log ->
             val safeMsg = LogRedactor.redact(log.message)
             "${log.timestamp} | ${log.level} | ${log.module} | ${log.code} | $safeMsg"

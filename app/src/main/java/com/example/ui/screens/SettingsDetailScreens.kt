@@ -396,7 +396,7 @@ fun ControllerLogsScreen(
                                     val exportText = viewModel.formatLogsForExport()
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.2.0 redacted logs")
+                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.3.0 redacted logs")
                                         putExtra(Intent.EXTRA_TEXT, exportText)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Export redacted logs"))
@@ -502,16 +502,16 @@ fun AboutVivaScreen(onBack: () -> Unit) {
                         statusText = "v${BuildConfig.VERSION_NAME}",
                         statusColor = MaterialTheme.colorScheme.primary,
                         statusContainer = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 2 of 12 (AI Provider & Keystore Vault)\nAndroid SDK target: 37 (minSdk 24)",
+                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 3 of 12 (Real AI Chat & Persistent Memory)\nAndroid SDK target: 37 (minSdk 24)",
                     )
                 }
                 item {
                     StatusInfoCard(
-                        title = "Phase 2 Scope Verification",
-                        statusText = "v0.2.0 Ready",
+                        title = "Phase 3 Scope Verification",
+                        statusText = "v0.3.0 Ready",
                         statusColor = semantic.success,
                         statusContainer = semantic.successContainer,
-                        detail = "Phase 1 shell preserved plus: ProviderAdapter interface, OpenAI-compatible adapter, URL normalization, HTTPS enforcement (local HTTP opt-in), Android Keystore AES-256-GCM credential vault (backup-excluded), DataStore provider records, cancellable Test Connection with HTTP 400–5xx mapping, and ActiveProviderHandle API for Phase 3.",
+                        detail = "Phase 1 & 2 preserved plus: live SSE streaming & non-streaming chat completion via ProviderAdapter, Room v2 non-destructive migration, bounded context window + incremental local summary, cancellation with partial save, regeneration versioning, safe Compose Markdown renderer with link confirmation, draft persistence, and Markdown export.",
                     )
                 }
             }

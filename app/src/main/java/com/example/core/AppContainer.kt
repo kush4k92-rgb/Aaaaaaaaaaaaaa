@@ -22,8 +22,11 @@ class AppContainer(context: Context) {
 
     val conversationRepository: ConversationRepository by lazy {
         ConversationRepository(
+            database = database,
             conversationDao = database.conversationDao(),
             messageDao = database.messageDao(),
+            messageVersionDao = database.messageVersionDao(),
+            summaryDao = database.conversationSummaryDao(),
         )
     }
 

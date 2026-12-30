@@ -1,6 +1,8 @@
 package com.example.data.provider
 
 import com.example.core.logging.LogRedactor
+import com.example.domain.provider.ChatCompletionRequest
+import com.example.domain.provider.ChatStreamEvent
 import com.example.domain.provider.ModelDiscoveryResult
 import com.example.domain.provider.ProviderConfig
 import com.example.domain.provider.ProviderConnectionState
@@ -10,9 +12,15 @@ import com.example.domain.provider.ProviderSetupMode
 import com.example.domain.provider.ProviderValidationResult
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -252,6 +260,314 @@ class OpenAiCompatibleAdapter(
         }
     }
 
+    override fun streamChatCompletion(request: ChatCompletionRequest): Flow<ChatStreamEvent> = flow {
+        val urlResult = ProviderUrlNormalizer.normalize(request.baseUrl, request.allowLocalHttp)
+        val endpoints = when (urlResult) {
+            is UrlNormalizationResult.Failure -> {
+                emit(
+                    ChatStreamEvent.Failed(
+                        connectionState = ProviderConnectionState.InvalidUrlOrModel(urlResult.reason),
+                    ),
+                )
+                return@flow
+            }
+            is UrlNormalizationResult.Success -> urlResult.endpoints
+        }
+
+        val cleanedModel = request.modelId.trim()
+        if (cleanedModel.isEmpty()) {
+            emit(
+                ChatStreamEvent.Failed(
+                    connectionState = ProviderConnectionState.InvalidUrlOrModel("Model ID is required."),
+                ),
+            )
+            return@flow
+        }
+
+        if (!networkChecker.isNetworkAvailable()) {
+            emit(
+                ChatStreamEvent.Failed(
+                    connectionState = ProviderConnectionState.Offline(
+                        "No active internet connection detected. Check Wi-Fi or mobile data and retry.",
+                    ),
+                ),
+            )
+            return@flow
+        }
+
+        emit(ChatStreamEvent.Started)
+
+        val effectiveTimeout = request.timeoutSeconds.coerceIn(
+            ProviderConfig.MIN_TIMEOUT_SECONDS,
+            ProviderConfig.MAX_TIMEOUT_SECONDS,
+        )
+        // For streaming responses, use connectTimeout = effectiveTimeout, readTimeout = effectiveTimeout,
+        // and no short overall callTimeout if streaming runs long, while still bounding stalled reads.
+        val client = baseClient.newBuilder()
+            .connectTimeout(effectiveTimeout.toLong(), TimeUnit.SECONDS)
+            .readTimeout(effectiveTimeout.toLong(), TimeUnit.SECONDS)
+            .writeTimeout(effectiveTimeout.toLong(), TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+
+        var shouldRetryWithoutStream = false
+        executeChatAttempt(
+            client = client,
+            chatUrl = endpoints.chatCompletionsUrl,
+            request = request,
+            modelId = cleanedModel,
+            stream = request.preferStreaming,
+            timeoutSeconds = effectiveTimeout,
+        ).collect { outcome ->
+            when (outcome) {
+                is ChatAttemptEvent.Delta -> emit(ChatStreamEvent.Delta(outcome.text))
+                is ChatAttemptEvent.Completed -> emit(
+                    ChatStreamEvent.Completed(
+                        fullText = outcome.fullText,
+                        finishReason = outcome.finishReason,
+                        usedStreaming = outcome.usedStreaming,
+                    ),
+                )
+                is ChatAttemptEvent.Failure -> emit(
+                    ChatStreamEvent.Failed(
+                        connectionState = outcome.state,
+                        isContextLengthExceeded = outcome.isContextLengthExceeded,
+                    ),
+                )
+                ChatAttemptEvent.RetryWithoutStream -> shouldRetryWithoutStream = true
+            }
+        }
+
+        // If streaming was explicitly rejected by the server (e.g. HTTP 400/422 mentioning stream),
+        // fall back cleanly to a non-streaming request once.
+        if (request.preferStreaming && shouldRetryWithoutStream) {
+            executeChatAttempt(
+                client = client,
+                chatUrl = endpoints.chatCompletionsUrl,
+                request = request,
+                modelId = cleanedModel,
+                stream = false,
+                timeoutSeconds = effectiveTimeout,
+            ).collect { outcome ->
+                when (outcome) {
+                    is ChatAttemptEvent.Delta -> emit(ChatStreamEvent.Delta(outcome.text))
+                    is ChatAttemptEvent.Completed -> emit(
+                        ChatStreamEvent.Completed(
+                            fullText = outcome.fullText,
+                            finishReason = outcome.finishReason,
+                            usedStreaming = false,
+                        ),
+                    )
+                    is ChatAttemptEvent.Failure -> emit(
+                        ChatStreamEvent.Failed(
+                            connectionState = outcome.state,
+                            isContextLengthExceeded = outcome.isContextLengthExceeded,
+                        ),
+                    )
+                    ChatAttemptEvent.RetryWithoutStream -> emit(
+                        ChatStreamEvent.Failed(
+                            connectionState = ProviderConnectionState.ServerError(
+                                "Provider rejected both streaming and non-streaming modes.",
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private sealed interface ChatAttemptEvent {
+        data class Delta(val text: String) : ChatAttemptEvent
+        data class Completed(
+            val fullText: String,
+            val finishReason: String?,
+            val usedStreaming: Boolean,
+        ) : ChatAttemptEvent
+        data class Failure(
+            val state: ProviderConnectionState,
+            val isContextLengthExceeded: Boolean = false,
+        ) : ChatAttemptEvent
+        data object RetryWithoutStream : ChatAttemptEvent
+    }
+
+    private fun executeChatAttempt(
+        client: OkHttpClient,
+        chatUrl: String,
+        request: ChatCompletionRequest,
+        modelId: String,
+        stream: Boolean,
+        timeoutSeconds: Int,
+    ): Flow<ChatAttemptEvent> = callbackFlow {
+        val payloadJson = buildChatPayloadJson(request, modelId, stream)
+        val httpRequest = buildRequest(chatUrl, request.apiKey)
+            .header("Accept", if (stream) "text/event-stream, application/json" else "application/json")
+            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val cancelled = AtomicBoolean(false)
+        val call = client.newCall(httpRequest)
+
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cancelled.get()) {
+                    trySend(
+                        ChatAttemptEvent.Failure(
+                            state = ProviderErrorMapper.mapException(e, timeoutSeconds),
+                        ),
+                    )
+                }
+                close()
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        val errBody = runCatching {
+                            res.peekBody(MAX_ERROR_OR_MODEL_BYTES).string()
+                        }.getOrDefault("")
+                        val hint = extractSafeErrorMessage(errBody)
+                        if (stream && (res.code == 400 || res.code == 422) && isStreamUnsupportedHint(hint ?: errBody)) {
+                            trySend(ChatAttemptEvent.RetryWithoutStream)
+                            close()
+                            return
+                        }
+                        val mapped = ProviderErrorMapper.mapHttpStatus(res.code, hint)
+                        val contextOverflow = isContextLengthExceededError(res.code, hint ?: errBody)
+                        trySend(
+                            ChatAttemptEvent.Failure(
+                                state = mapped,
+                                isContextLengthExceeded = contextOverflow,
+                            ),
+                        )
+                        close()
+                        return
+                    }
+
+                    val contentType = res.header("Content-Type").orEmpty()
+                    val body = res.body
+                    if (body == null) {
+                        trySend(
+                            ChatAttemptEvent.Failure(
+                                ProviderConnectionState.ServerError("Empty response body from provider."),
+                            ),
+                        )
+                        close()
+                        return
+                    }
+
+                    if (stream && contentType.contains("text/event-stream", ignoreCase = true)) {
+                        val buffer = StringBuilder()
+                        var finishReason: String? = null
+                        var streamError: String? = null
+
+                        try {
+                            SseStreamParser.parseStream(
+                                source = body.source(),
+                                isCancelled = { cancelled.get() || isClosedForSend },
+                            ) { event ->
+                                when (event) {
+                                    is SseParseEvent.Delta -> {
+                                        if (event.text.isNotEmpty()) {
+                                            buffer.append(event.text)
+                                            trySend(ChatAttemptEvent.Delta(event.text))
+                                        }
+                                        if (event.finishReason != null) {
+                                            finishReason = event.finishReason
+                                        }
+                                    }
+                                    is SseParseEvent.Done -> {
+                                        if (event.finishReason != null) finishReason = event.finishReason
+                                    }
+                                    is SseParseEvent.Error -> {
+                                        streamError = event.message
+                                    }
+                                }
+                            }
+                        } catch (io: IOException) {
+                            if (!cancelled.get()) {
+                                trySend(
+                                    ChatAttemptEvent.Failure(
+                                        ProviderErrorMapper.mapException(io, timeoutSeconds),
+                                    ),
+                                )
+                            }
+                            close()
+                            return
+                        }
+
+                        if (!cancelled.get()) {
+                            if (streamError != null) {
+                                val overflow = isContextLengthExceededError(400, streamError)
+                                trySend(
+                                    ChatAttemptEvent.Failure(
+                                        state = ProviderConnectionState.ServerError(streamError!!),
+                                        isContextLengthExceeded = overflow,
+                                    ),
+                                )
+                            } else {
+                                trySend(
+                                    ChatAttemptEvent.Completed(
+                                        fullText = buffer.toString(),
+                                        finishReason = finishReason,
+                                        usedStreaming = true,
+                                    ),
+                                )
+                            }
+                        }
+                        close()
+                    } else {
+                        val raw = runCatching { body.string() }.getOrDefault("")
+                        val parsed = SseStreamParser.parseNonStreamingCompletion(raw)
+                        if (parsed == null) {
+                            trySend(
+                                ChatAttemptEvent.Failure(
+                                    ProviderConnectionState.ServerError("Unrecognized response format from provider."),
+                                ),
+                            )
+                        } else {
+                            trySend(
+                                ChatAttemptEvent.Completed(
+                                    fullText = parsed.first,
+                                    finishReason = parsed.second,
+                                    usedStreaming = false,
+                                ),
+                            )
+                        }
+                        close()
+                    }
+                }
+            }
+        })
+
+        awaitClose {
+            cancelled.set(true)
+            call.cancel()
+        }
+    }
+
+    private fun buildChatPayloadJson(
+        request: ChatCompletionRequest,
+        modelId: String,
+        stream: Boolean,
+    ): String {
+        return JSONObject().apply {
+            put("model", modelId)
+            put("stream", stream)
+            if (request.temperature != null) put("temperature", request.temperature)
+            if (request.maxOutputTokens != null) put("max_tokens", request.maxOutputTokens)
+            val msgs = JSONArray()
+            for (m in request.messages) {
+                msgs.put(
+                    JSONObject().apply {
+                        put("role", m.role.wireValue)
+                        put("content", m.content)
+                    },
+                )
+            }
+            put("messages", msgs)
+        }.toString()
+    }
+
     private fun buildRequest(url: String, apiKey: String?): Request.Builder {
         val builder = Request.Builder()
             .url(url)
@@ -343,6 +659,30 @@ class OpenAiCompatibleAdapter(
             is ProviderConnectionState.Connected -> state.detail
             is ProviderConnectionState.Testing -> state.stage
             ProviderConnectionState.Idle -> ""
+        }
+
+        internal fun isStreamUnsupportedHint(hint: String?): Boolean {
+            if (hint.isNullOrBlank()) return false
+            val lower = hint.lowercase()
+            return lower.contains("stream") &&
+                (lower.contains("unsupported") ||
+                    lower.contains("not support") ||
+                    lower.contains("invalid") ||
+                    lower.contains("unknown") ||
+                    lower.contains("false"))
+        }
+
+        internal fun isContextLengthExceededError(statusCode: Int, hint: String?): Boolean {
+            if (statusCode == 413) return true
+            if (hint.isNullOrBlank()) return false
+            val lower = hint.lowercase()
+            return lower.contains("context_length") ||
+                lower.contains("context length") ||
+                lower.contains("maximum context") ||
+                lower.contains("token limit") ||
+                lower.contains("too many tokens") ||
+                lower.contains("exceeds the maximum") ||
+                lower.contains("max_tokens")
         }
     }
 }

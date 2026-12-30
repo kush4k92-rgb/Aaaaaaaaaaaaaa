@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,12 +23,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -67,6 +71,7 @@ fun VivaDrawerContent(
     onNewChat: () -> Unit,
     onSelectConversation: (String) -> Unit,
     onRenameConversation: (String, String) -> Unit,
+    onExportConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -112,7 +117,7 @@ fun VivaDrawerContent(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        text = "v0.2.0",
+                        text = "v0.3.0",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -257,6 +262,7 @@ fun VivaDrawerContent(
                                 renameTarget = convo
                                 renameText = convo.title
                             },
+                            onExportClick = { onExportConversation(convo.id) },
                             onDeleteClick = { deleteTarget = convo },
                         )
                     }
@@ -265,7 +271,7 @@ fun VivaDrawerContent(
 
             HorizontalDivider(color = semantic.borderSubtle, modifier = Modifier.padding(vertical = 8.dp))
             Text(
-                text = "Local Room storage · No cloud sync",
+                text = "Room v2 local memory · Context window & export",
                 style = MaterialTheme.typography.labelSmall,
                 color = semantic.textTertiary,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -350,12 +356,14 @@ private fun ConversationRow(
     isSelected: Boolean,
     onClick: () -> Unit,
     onRenameClick: () -> Unit,
+    onExportClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
     val semantic = VivaThemeDefaults.semantic
     val formattedDate = remember(conversation.updatedAt) {
         SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(conversation.updatedAt))
     }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier
@@ -384,28 +392,98 @@ private fun ConversationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                if (!conversation.latestMessagePreview.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = conversation.latestMessagePreview,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                val metaText = buildString {
+                    append(formattedDate)
+                    if (!conversation.modelId.isNullOrBlank()) {
+                        append(" · ")
+                        append(conversation.modelId)
+                    }
+                }
                 Text(
-                    text = formattedDate,
+                    text = metaText,
                     style = MaterialTheme.typography.labelSmall,
                     color = semantic.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            IconButton(onClick = onRenameClick) {
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = stringResource(R.string.cd_rename_chat),
-                    tint = semantic.textSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            IconButton(onClick = onDeleteClick) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = stringResource(R.string.cd_delete_chat),
-                    tint = semantic.error.copy(alpha = 0.85f),
-                    modifier = Modifier.size(18.dp),
-                )
+
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("chat_actions_${conversation.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.cd_chat_options),
+                        tint = semantic.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.cd_rename_chat)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRenameClick()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_export_markdown)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onExportClick()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.cd_delete_chat),
+                                color = semantic.error,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = semantic.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDeleteClick()
+                        },
+                    )
+                }
             }
         }
     }

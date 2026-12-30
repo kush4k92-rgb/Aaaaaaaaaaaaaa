@@ -175,3 +175,41 @@ data class ProviderDraft(
     val hasAnyKeyForValidation: Boolean
         get() = if (keyModified) apiKeyInput.isNotBlank() else (hasExistingKey && !clearStoredKey)
 }
+
+enum class ChatPromptRole(val wireValue: String) {
+    SYSTEM("system"),
+    USER("user"),
+    ASSISTANT("assistant"),
+}
+
+data class ChatPromptMessage(
+    val role: ChatPromptRole,
+    val content: String,
+)
+
+data class ChatCompletionRequest(
+    val baseUrl: String,
+    val modelId: String,
+    val apiKey: String?,
+    val allowLocalHttp: Boolean,
+    val timeoutSeconds: Int,
+    val temperature: Double? = null,
+    val maxOutputTokens: Int? = null,
+    val messages: List<ChatPromptMessage>,
+    val preferStreaming: Boolean = true,
+)
+
+sealed interface ChatStreamEvent {
+    data object Started : ChatStreamEvent
+    data class Delta(val text: String) : ChatStreamEvent
+    data class Completed(
+        val fullText: String,
+        val finishReason: String? = null,
+        val usedStreaming: Boolean = true,
+    ) : ChatStreamEvent
+    data class Failed(
+        val connectionState: ProviderConnectionState,
+        val isContextLengthExceeded: Boolean = false,
+    ) : ChatStreamEvent
+}
+

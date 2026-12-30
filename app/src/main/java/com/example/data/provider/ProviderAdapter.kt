@@ -1,15 +1,17 @@
 package com.example.data.provider
 
+import com.example.domain.provider.ChatCompletionRequest
+import com.example.domain.provider.ChatStreamEvent
 import com.example.domain.provider.ModelDiscoveryResult
 import com.example.domain.provider.ProviderConfig
 import com.example.domain.provider.ProviderConnectionState
 import com.example.domain.provider.ProviderDraft
 import com.example.domain.provider.ProviderProtocol
 import com.example.domain.provider.ProviderValidationResult
+import kotlinx.coroutines.flow.Flow
 
 /**
  * Reusable provider adapter contract decoupled from any single AI vendor.
- * Future phases extend this boundary with streaming chat and tool-calling methods.
  */
 interface ProviderAdapter {
     val protocol: ProviderProtocol
@@ -31,6 +33,8 @@ interface ProviderAdapter {
         allowLocalHttp: Boolean,
         timeoutSeconds: Int,
     ): ModelDiscoveryResult
+
+    fun streamChatCompletion(request: ChatCompletionRequest): Flow<ChatStreamEvent>
 }
 
 class ProviderAdapterRegistry(

@@ -40,6 +40,27 @@ enum class MessageRole {
     SYSTEM_NOTICE,
 }
 
+enum class MessageState {
+    DRAFT,
+    SENDING,
+    STREAMING,
+    COMPLETED,
+    FAILED,
+    CANCELLED;
+
+    companion object {
+        fun fromStored(raw: String?): MessageState = when (raw) {
+            "DRAFT" -> DRAFT
+            "SENDING" -> SENDING
+            "STREAMING" -> STREAMING
+            "COMPLETED", "SAVED_LOCAL", "SAVED_LOCAL_NO_PROVIDER" -> COMPLETED
+            "FAILED" -> FAILED
+            "CANCELLED" -> CANCELLED
+            else -> COMPLETED
+        }
+    }
+}
+
 enum class VivaPermissionState {
     GRANTED,
     DENIED,
@@ -68,10 +89,20 @@ fun formatFileSize(bytes: Long): String {
     return String.format("%.1f MB", mb)
 }
 
-fun deriveChatTitle(firstMessage: String, maxLength: Int = 36): String {
+fun deriveChatTitle(firstMessage: String, maxLength: Int = 42): String {
     val cleaned = firstMessage.trim().replace(Regex("\\s+"), " ")
     if (cleaned.isEmpty()) return "New Chat"
     return if (cleaned.length <= maxLength) cleaned else cleaned.take(maxLength - 1).trimEnd() + "…"
+}
+
+fun sanitizeExportFilename(title: String): String {
+    val base = title.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9._-]+"), "-")
+        .trim('-', '.')
+        .take(48)
+        .ifEmpty { "chat" }
+    return "viva-$base.md"
 }
 
 object VivaRoutes {
