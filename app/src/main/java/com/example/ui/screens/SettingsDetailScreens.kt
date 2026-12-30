@@ -69,23 +69,6 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun ProviderPhaseScreen(onBack: () -> Unit) {
-    PhasePlaceholderDetail(
-        title = stringResource(R.string.settings_provider_title),
-        phaseLabel = "Scheduled for Phase 2 · v0.2.0",
-        summary = "Third-party OpenAI-compatible provider management is intentionally unconfigured in Phase 1 so no fake API responses or hardcoded credentials exist.",
-        plannedItems = listOf(
-            "Provider name, base URL normalization, model ID, optional temperature & max tokens",
-            "Android Keystore-backed encrypted API key storage with show/hide toggle",
-            "Real Test Connection call with HTTP 400–5xx actionable error mapping",
-            "Multiple saved providers with one active provider",
-            "Streaming responses, cancellation, timeouts, and tool-capability checks",
-        ),
-        onBack = onBack,
-    )
-}
-
-@Composable
 fun SkillsPhaseScreen(onBack: () -> Unit) {
     PhasePlaceholderDetail(
         title = stringResource(R.string.settings_skills_title),
@@ -413,7 +396,7 @@ fun ControllerLogsScreen(
                                     val exportText = viewModel.formatLogsForExport()
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.1.0 redacted logs")
+                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.2.0 redacted logs")
                                         putExtra(Intent.EXTRA_TEXT, exportText)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Export redacted logs"))
@@ -519,16 +502,16 @@ fun AboutVivaScreen(onBack: () -> Unit) {
                         statusText = "v${BuildConfig.VERSION_NAME}",
                         statusColor = MaterialTheme.colorScheme.primary,
                         statusContainer = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 1 of 12 (Foundation & Minimal UI Shell)\nAndroid SDK target: 37 (minSdk 24)",
+                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 2 of 12 (AI Provider & Keystore Vault)\nAndroid SDK target: 37 (minSdk 24)",
                     )
                 }
                 item {
                     StatusInfoCard(
-                        title = "Phase 1 Scope Verification",
-                        statusText = "Shell Ready",
+                        title = "Phase 2 Scope Verification",
+                        statusText = "v0.2.0 Ready",
                         statusColor = semantic.success,
                         statusContainer = semantic.successContainer,
-                        detail = "Included: Minimal dark-navy/cyan shell, animated orb & waveform, reduced-motion preference, Room-persisted drawer chats (new/search/rename/delete), SAF document picker metadata, live microphone permission & SpeechRecognizer check, TTS availability check, live Permission Hub, and redacted local audit log export.",
+                        detail = "Phase 1 shell preserved plus: ProviderAdapter interface, OpenAI-compatible adapter, URL normalization, HTTPS enforcement (local HTTP opt-in), Android Keystore AES-256-GCM credential vault (backup-excluded), DataStore provider records, cancellable Test Connection with HTTP 400–5xx mapping, and ActiveProviderHandle API for Phase 3.",
                     )
                 }
             }

@@ -81,7 +81,7 @@ class VivaViewModel(
                 level = AuditLevel.INFO,
                 module = "app",
                 code = "SESSION_INIT",
-                message = "viva v0.1.0 shell initialized (Phase 1)",
+                message = "viva v0.2.0 shell initialized (Phase 2)",
             )
         }
     }

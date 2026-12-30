@@ -9,11 +9,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.example.ui.navigation.VivaNavGraph
 import com.example.ui.theme.VivaTheme
+import com.example.ui.viewmodel.ProviderViewModel
 import com.example.ui.viewmodel.VivaViewModel
 
 class MainActivity : ComponentActivity() {
     private val viewModel: VivaViewModel by viewModels {
         VivaViewModel.Factory((application as VivaApplication).container)
+    }
+
+    private val providerViewModel: ProviderViewModel by viewModels {
+        ProviderViewModel.Factory((application as VivaApplication).container)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,7 +29,10 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             VivaTheme {
-                VivaNavGraph(viewModel = viewModel)
+                VivaNavGraph(
+                    viewModel = viewModel,
+                    providerViewModel = providerViewModel,
+                )
             }
         }
     }

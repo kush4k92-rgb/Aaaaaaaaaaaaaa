@@ -17,7 +17,7 @@
     <string name="cd_clear_search">Clear search</string>
 
     <string name="home_greeting">How can I help?</string>
-    <string name="home_subtitle">Phase 1 shell ready</string>
+    <string name="home_subtitle">Phase 2 · Provider vault ready</string>
     <string name="voice_listening">Listening…</string>
     <string name="voice_speaking">Speaking…</string>
     <string name="voice_processing">Processing…</string>
@@ -38,8 +38,8 @@
 
     <string name="composer_placeholder">Message viva…</string>
     <string name="composer_no_provider_title">No AI provider configured</string>
-    <string name="composer_no_provider_body">Your message is saved locally. Connect an OpenAI-compatible provider in Phase 2 (Settings → AI Provider) to get live responses.</string>
-    <string name="composer_open_provider">AI Provider</string>
+    <string name="composer_no_provider_body">Your message is saved locally. Add an OpenAI-compatible provider in Settings → AI Providers. Live chat starts in Phase 3.</string>
+    <string name="composer_open_provider">AI Providers</string>
 
     <string name="file_pending_note">Attached locally. Content analysis activates once an AI provider and file pipeline are configured.</string>
 
@@ -56,8 +56,8 @@
     <string name="settings_section_system">System &amp; Safety</string>
     <string name="settings_section_prefs">Preferences</string>
 
-    <string name="settings_provider_title">AI Provider</string>
-    <string name="settings_provider_subtitle">OpenAI-compatible adapters &amp; Keystore vault · Phase 2</string>
+    <string name="settings_provider_title">AI Providers</string>
+    <string name="settings_provider_subtitle">OpenAI-compatible adapters · Encrypted via Keystore</string>
     <string name="settings_voice_title">Voice &amp; Audio</string>
     <string name="settings_voice_subtitle">SpeechRecognizer &amp; TTS diagnostics · Phase 4</string>
     <string name="settings_permissions_title">Permissions</string>
@@ -67,7 +67,7 @@
     <string name="settings_skills_title">Skills</string>
     <string name="settings_skills_subtitle">Versioned skill package registry · Phase 10</string>
     <string name="settings_about_title">About viva</string>
-    <string name="settings_about_subtitle">v0.1.0 · Phase 1 Foundation</string>
+    <string name="settings_about_subtitle">v0.2.0 · Phase 2 AI Providers</string>
 
     <string name="pref_reduced_motion">Reduced motion</string>
     <string name="pref_reduced_motion_desc">Minimize orb rings and transition animations</string>

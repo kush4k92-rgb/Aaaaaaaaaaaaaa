@@ -46,11 +46,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ui.theme.VivaThemeDefaults
+import com.example.ui.viewmodel.ProviderViewModel
 import com.example.ui.viewmodel.VivaViewModel
 
 @Composable
 fun SettingsScreen(
     viewModel: VivaViewModel,
+    providerViewModel: ProviderViewModel,
     onBack: () -> Unit,
     onOpenProvider: () -> Unit,
     onOpenVoice: () -> Unit,
@@ -60,6 +62,8 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
 ) {
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val activeProvider by providerViewModel.activeProvider.collectAsStateWithLifecycle()
+    val savedCount by providerViewModel.providers.collectAsStateWithLifecycle()
     val semantic = VivaThemeDefaults.semantic
 
     Scaffold(
@@ -90,11 +94,17 @@ fun SettingsScreen(
                     SectionLabel(stringResource(R.string.settings_section_core))
                 }
                 item {
+                    val providerSubtitle = when {
+                        activeProvider != null -> "${activeProvider!!.displayName} · ${activeProvider!!.modelId}"
+                        savedCount.isNotEmpty() -> "${savedCount.size} saved · No active provider"
+                        else -> stringResource(R.string.settings_provider_subtitle)
+                    }
                     SettingsNavCard(
                         icon = Icons.Outlined.CloudQueue,
                         title = stringResource(R.string.settings_provider_title),
-                        subtitle = stringResource(R.string.settings_provider_subtitle),
-                        badge = "Phase 2",
+                        subtitle = providerSubtitle,
+                        badge = if (activeProvider != null) "Active" else "Keystore",
+                        badgePositive = activeProvider != null,
                         onClick = onOpenProvider,
                         testTag = "settings_nav_provider",
                     )

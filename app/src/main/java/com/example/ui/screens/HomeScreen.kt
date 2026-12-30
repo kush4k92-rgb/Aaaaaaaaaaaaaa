@@ -103,6 +103,7 @@ import com.example.domain.model.OrbVisualState
 import com.example.ui.components.AssistantOrbSection
 import com.example.ui.components.VivaDrawerContent
 import com.example.ui.theme.VivaThemeDefaults
+import com.example.ui.viewmodel.ProviderViewModel
 import com.example.ui.viewmodel.VivaViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -112,6 +113,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun HomeScreen(
     viewModel: VivaViewModel,
+    providerViewModel: ProviderViewModel,
     onOpenSettings: () -> Unit,
     onOpenProviderSettings: () -> Unit,
 ) {
@@ -123,6 +125,7 @@ fun HomeScreen(
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
     val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
+    val activeProvider by providerViewModel.activeProvider.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val composerOpen by viewModel.composerOpen.collectAsStateWithLifecycle()
     val composerText by viewModel.composerText.collectAsStateWithLifecycle()
@@ -417,6 +420,7 @@ fun HomeScreen(
                                     if (showNoProviderBanner || activeMessages.isNotEmpty()) {
                                         item(key = "no_provider_notice") {
                                             NoProviderStatusCard(
+                                                activeProviderLabel = activeProvider?.let { "${it.displayName} (${it.modelId})" },
                                                 onOpenProviderSettings = onOpenProviderSettings,
                                             )
                                         }
@@ -514,7 +518,7 @@ private fun HomeTopBar(
             )
             if (activeTitle != null) {
                 Text(
-                    text = "Local chat · v0.1.0",
+                    text = "Local chat · v0.2.0",
                     style = MaterialTheme.typography.labelSmall,
                     color = semantic.textTertiary,
                 )
@@ -849,32 +853,43 @@ private fun UserMessageBubble(
 
 @Composable
 private fun NoProviderStatusCard(
+    activeProviderLabel: String?,
     onOpenProviderSettings: () -> Unit,
 ) {
     val semantic = VivaThemeDefaults.semantic
+    val hasProvider = activeProviderLabel != null
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = semantic.warningContainer.copy(alpha = 0.72f),
+        color = (if (hasProvider) MaterialTheme.colorScheme.primaryContainer else semantic.warningContainer)
+            .copy(alpha = 0.72f),
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Rounded.Info,
                     contentDescription = null,
-                    tint = semantic.warning,
+                    tint = if (hasProvider) MaterialTheme.colorScheme.primary else semantic.warning,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = stringResource(R.string.composer_no_provider_title),
+                    text = if (hasProvider) {
+                        "Provider saved · Chat activates in Phase 3"
+                    } else {
+                        stringResource(R.string.composer_no_provider_title)
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = stringResource(R.string.composer_no_provider_body),
+                text = if (hasProvider) {
+                    "Your message is saved locally. Active provider: $activeProviderLabel. Live streaming chat is scheduled for Phase 3."
+                } else {
+                    stringResource(R.string.composer_no_provider_body)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = semantic.textSecondary,
             )
