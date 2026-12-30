@@ -158,7 +158,7 @@ fun PermissionsHubScreen(
                 item {
                     PermissionCard(
                         name = "Microphone",
-                        reason = "Used only while you tap Voice Mic to transcribe speech via native Android SpeechRecognizer. Core text chat works without it.",
+                        reason = "Used only while you tap Voice Mic to record WAV audio for your configured Speech-to-Text API provider. Core text chat works without it.",
                         state = micState,
                         onEnable = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         onOpenSystemSettings = { openAppSettings(context) },
@@ -256,7 +256,7 @@ fun ControllerLogsScreen(
                                     val exportText = viewModel.formatLogsForExport()
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.4.0 redacted logs")
+                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.4.0-revised redacted logs")
                                         putExtra(Intent.EXTRA_TEXT, exportText)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Export redacted logs"))
@@ -362,16 +362,16 @@ fun AboutVivaScreen(onBack: () -> Unit) {
                         statusText = "v${BuildConfig.VERSION_NAME}",
                         statusColor = MaterialTheme.colorScheme.primary,
                         statusContainer = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 4 of 12 (Voice Input, Spoken AI & Barge-In)\nAndroid SDK target: 37 (minSdk 24)",
+                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 4 of 12 (Revised — API-Based STT & TTS Voice)\nAndroid SDK target: 37 (minSdk 24)",
                     )
                 }
                 item {
                     StatusInfoCard(
                         title = "Phase 4 Scope Verification",
-                        statusText = "v0.4.0 Ready",
+                        statusText = "v0.4.0 Revised",
                         statusColor = semantic.success,
                         statusContainer = semantic.successContainer,
-                        detail = "Phases 1–3 preserved plus: Voice Assistant mode with push-to-talk & bounded continuous conversation, Android SpeechRecognizer (en-IN, en-US, hi-IN, best-effort Hinglish), native TextToSpeech with Markdown/code/JSON/URL sanitization, ordered barge-in, AudioFocus & call/headset handling, and editable transcript review.",
+                        detail = "Native Android SpeechRecognizer and TextToSpeech were removed from the primary voice pipeline. Voice now uses modular API adapters (Gemini, OpenAI-Compatible, ElevenLabs, and explicit OpenRouter capability checks) with separate Chat/STT/TTS roles, encrypted Keystore keys, AudioRecord WAV capture, first-use privacy disclosures, preserved retry recordings, and AudioTrack/MediaPlayer playback.",
                     )
                 }
             }

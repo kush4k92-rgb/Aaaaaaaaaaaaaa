@@ -411,8 +411,8 @@ class AuditLogRepository(
     }
 
     fun formatExport(entries: List<AuditLogEntity>): String {
-        if (entries.isEmpty()) return "viva v0.4.0 redacted audit log\n(no entries recorded)"
-        val header = "viva v0.4.0 redacted audit log\nentries=${entries.size}\n---"
+        if (entries.isEmpty()) return "viva v0.4.0 (revised) redacted audit log\n(no entries recorded)"
+        val header = "viva v0.4.0 (revised) redacted audit log\nentries=${entries.size}\n---"
         val lines = entries.sortedBy { it.timestamp }.map { log ->
             val safeMsg = LogRedactor.redact(log.message)
             "${log.timestamp} | ${log.level} | ${log.module} | ${log.code} | $safeMsg"

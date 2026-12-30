@@ -7,10 +7,16 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.voice.ApiVoiceSettingsBundle
+import com.example.domain.voice.SttProviderConfig
+import com.example.domain.voice.TtsProviderConfig
+import com.example.domain.voice.VoiceAudioFormat
+import com.example.domain.voice.VoiceBehaviorSettings
 import com.example.domain.voice.VoiceLanguageOption
-import com.example.domain.voice.VoiceSettings
+import com.example.domain.voice.VoiceProviderType
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -23,7 +29,7 @@ data class VivaPreferences(
     val reducedMotion: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val confirmSensitiveActions: Boolean = true,
-    val voice: VoiceSettings = VoiceSettings(),
+    val voice: ApiVoiceSettingsBundle = ApiVoiceSettingsBundle(),
 )
 
 data class ComposerDraftState(
@@ -32,6 +38,10 @@ data class ComposerDraftState(
     val composerOpen: Boolean = false,
 )
 
+/**
+ * Persists non-secret app preferences and API voice role settings in DataStore.
+ * Dedicated STT/TTS API keys are NEVER stored here — they live encrypted in AndroidKeystoreCredentialVault.
+ */
 class SettingsStore(private val context: Context) {
     private object Keys {
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
@@ -41,13 +51,35 @@ class SettingsStore(private val context: Context) {
         val LAST_ACTIVE_CHAT_ID = stringPreferencesKey("last_active_chat_id")
         val COMPOSER_OPEN = booleanPreferencesKey("composer_open")
 
-        val VOICE_SPEAK_RESPONSES = booleanPreferencesKey("voice_speak_responses")
-        val VOICE_AUTO_SEND = booleanPreferencesKey("voice_auto_send")
-        val VOICE_LANGUAGE = stringPreferencesKey("voice_language")
-        val VOICE_TTS_VOICE_NAME = stringPreferencesKey("voice_tts_voice_name")
-        val VOICE_SPEECH_RATE = floatPreferencesKey("voice_speech_rate")
-        val VOICE_PITCH = floatPreferencesKey("voice_pitch")
-        val VOICE_CONTINUOUS_MODE = booleanPreferencesKey("voice_continuous_mode")
+        // STT Role Settings (no secrets)
+        val STT_PROVIDER_TYPE = stringPreferencesKey("api_stt_provider_type")
+        val STT_USE_CHAT_CREDS = booleanPreferencesKey("api_stt_use_chat_creds")
+        val STT_BASE_URL = stringPreferencesKey("api_stt_base_url")
+        val STT_MODEL_ID = stringPreferencesKey("api_stt_model_id")
+        val STT_LANGUAGE = stringPreferencesKey("api_stt_language")
+        val STT_TIMEOUT_SEC = intPreferencesKey("api_stt_timeout_sec")
+        val STT_ALLOW_LOCAL_HTTP = booleanPreferencesKey("api_stt_allow_local_http")
+
+        // TTS Role Settings (no secrets)
+        val TTS_PROVIDER_TYPE = stringPreferencesKey("api_tts_provider_type")
+        val TTS_USE_CHAT_CREDS = booleanPreferencesKey("api_tts_use_chat_creds")
+        val TTS_BASE_URL = stringPreferencesKey("api_tts_base_url")
+        val TTS_MODEL_ID = stringPreferencesKey("api_tts_model_id")
+        val TTS_VOICE_ID = stringPreferencesKey("api_tts_voice_id")
+        val TTS_OUTPUT_FORMAT = stringPreferencesKey("api_tts_output_format")
+        val TTS_SPEED = floatPreferencesKey("api_tts_speed")
+        val TTS_PITCH = floatPreferencesKey("api_tts_pitch")
+        val TTS_TIMEOUT_SEC = intPreferencesKey("api_tts_timeout_sec")
+        val TTS_ALLOW_LOCAL_HTTP = booleanPreferencesKey("api_tts_allow_local_http")
+
+        // Voice Behavior & First-Use Privacy Disclosures
+        val VOICE_AUTO_SEND = booleanPreferencesKey("api_voice_auto_send")
+        val VOICE_AUTO_PLAY = booleanPreferencesKey("api_voice_auto_play")
+        val VOICE_MAX_RECORDING_SEC = intPreferencesKey("api_voice_max_recording_sec")
+        val VOICE_SPOKEN_PROGRESS = booleanPreferencesKey("api_voice_spoken_progress")
+        val VOICE_STOP_ON_LEAVE = booleanPreferencesKey("api_voice_stop_on_leave")
+        val VOICE_STT_PRIVACY_ACCEPTED = booleanPreferencesKey("api_voice_stt_privacy_accepted")
+        val VOICE_TTS_PRIVACY_ACCEPTED = booleanPreferencesKey("api_voice_tts_privacy_accepted")
     }
 
     val preferences: Flow<VivaPreferences> = context.vivaDataStore.data
@@ -55,20 +87,64 @@ class SettingsStore(private val context: Context) {
             if (ex is IOException) emit(emptyPreferences()) else throw ex
         }
         .map { prefs ->
+            val sttProvider = VoiceProviderType.fromId(prefs[Keys.STT_PROVIDER_TYPE])
+            val ttsProvider = VoiceProviderType.fromId(prefs[Keys.TTS_PROVIDER_TYPE])
+            val supportedTtsFormats = VoiceAudioFormat.supportedForTts(ttsProvider)
+            val savedFormat = prefs[Keys.TTS_OUTPUT_FORMAT]?.let { VoiceAudioFormat.fromId(it) }
+            val resolvedFormat = if (savedFormat != null && savedFormat in supportedTtsFormats) {
+                savedFormat
+            } else {
+                supportedTtsFormats.first()
+            }
+
             VivaPreferences(
                 reducedMotion = prefs[Keys.REDUCED_MOTION] ?: false,
                 hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
                 confirmSensitiveActions = prefs[Keys.CONFIRM_SENSITIVE] ?: true,
-                voice = VoiceSettings(
-                    speakResponses = prefs[Keys.VOICE_SPEAK_RESPONSES] ?: true,
-                    autoSendAfterRecognition = prefs[Keys.VOICE_AUTO_SEND] ?: true,
-                    language = VoiceLanguageOption.fromId(prefs[Keys.VOICE_LANGUAGE]),
-                    selectedTtsVoiceName = prefs[Keys.VOICE_TTS_VOICE_NAME]?.takeIf { it.isNotBlank() },
-                    speechRate = (prefs[Keys.VOICE_SPEECH_RATE] ?: VoiceSettings.DEFAULT_SPEECH_RATE)
-                        .coerceIn(VoiceSettings.MIN_SPEECH_RATE, VoiceSettings.MAX_SPEECH_RATE),
-                    pitch = (prefs[Keys.VOICE_PITCH] ?: VoiceSettings.DEFAULT_PITCH)
-                        .coerceIn(VoiceSettings.MIN_PITCH, VoiceSettings.MAX_PITCH),
-                    continuousModeEnabled = prefs[Keys.VOICE_CONTINUOUS_MODE] ?: false,
+                voice = ApiVoiceSettingsBundle(
+                    stt = SttProviderConfig(
+                        providerType = sttProvider,
+                        useChatProviderCredentials = prefs[Keys.STT_USE_CHAT_CREDS] ?: true,
+                        baseUrl = prefs[Keys.STT_BASE_URL]?.takeIf { it.isNotBlank() }
+                            ?: sttProvider.defaultSttBaseUrl,
+                        modelId = prefs[Keys.STT_MODEL_ID]?.takeIf { it.isNotBlank() }
+                            ?: sttProvider.suggestedSttModel,
+                        language = VoiceLanguageOption.fromId(prefs[Keys.STT_LANGUAGE]),
+                        timeoutSeconds = (prefs[Keys.STT_TIMEOUT_SEC] ?: SttProviderConfig.DEFAULT_TIMEOUT_SECONDS)
+                            .coerceIn(SttProviderConfig.MIN_TIMEOUT_SECONDS, SttProviderConfig.MAX_TIMEOUT_SECONDS),
+                        allowLocalHttp = prefs[Keys.STT_ALLOW_LOCAL_HTTP] ?: false,
+                    ),
+                    tts = TtsProviderConfig(
+                        providerType = ttsProvider,
+                        useChatProviderCredentials = prefs[Keys.TTS_USE_CHAT_CREDS] ?: true,
+                        baseUrl = prefs[Keys.TTS_BASE_URL]?.takeIf { it.isNotBlank() }
+                            ?: ttsProvider.defaultTtsBaseUrl,
+                        modelId = prefs[Keys.TTS_MODEL_ID]?.takeIf { it.isNotBlank() }
+                            ?: ttsProvider.suggestedTtsModel,
+                        voiceId = prefs[Keys.TTS_VOICE_ID] ?: ttsProvider.suggestedVoiceId,
+                        outputFormat = resolvedFormat,
+                        speed = (prefs[Keys.TTS_SPEED] ?: TtsProviderConfig.DEFAULT_SPEED)
+                            .coerceIn(TtsProviderConfig.MIN_SPEED, TtsProviderConfig.MAX_SPEED),
+                        pitch = (prefs[Keys.TTS_PITCH] ?: TtsProviderConfig.DEFAULT_PITCH)
+                            .coerceIn(TtsProviderConfig.MIN_PITCH, TtsProviderConfig.MAX_PITCH),
+                        timeoutSeconds = (prefs[Keys.TTS_TIMEOUT_SEC] ?: TtsProviderConfig.DEFAULT_TIMEOUT_SECONDS)
+                            .coerceIn(TtsProviderConfig.MIN_TIMEOUT_SECONDS, TtsProviderConfig.MAX_TIMEOUT_SECONDS),
+                        allowLocalHttp = prefs[Keys.TTS_ALLOW_LOCAL_HTTP] ?: false,
+                    ),
+                    behavior = VoiceBehaviorSettings(
+                        autoSendTranscript = prefs[Keys.VOICE_AUTO_SEND] ?: true,
+                        autoPlayAssistantAudio = prefs[Keys.VOICE_AUTO_PLAY] ?: true,
+                        maxRecordingDurationSeconds = (prefs[Keys.VOICE_MAX_RECORDING_SEC]
+                            ?: VoiceBehaviorSettings.DEFAULT_MAX_RECORDING_SECONDS)
+                            .coerceIn(
+                                VoiceBehaviorSettings.MIN_MAX_RECORDING_SECONDS,
+                                VoiceBehaviorSettings.MAX_MAX_RECORDING_SECONDS,
+                            ),
+                        spokenProgressUpdates = prefs[Keys.VOICE_SPOKEN_PROGRESS] ?: false,
+                        stopAudioOnLeaveScreen = prefs[Keys.VOICE_STOP_ON_LEAVE] ?: true,
+                        sttPrivacyDisclosureAccepted = prefs[Keys.VOICE_STT_PRIVACY_ACCEPTED] ?: false,
+                        ttsPrivacyDisclosureAccepted = prefs[Keys.VOICE_TTS_PRIVACY_ACCEPTED] ?: false,
+                    ),
                 ),
             )
         }
@@ -117,39 +193,70 @@ class SettingsStore(private val context: Context) {
         context.vivaDataStore.edit { it[Keys.CONFIRM_SENSITIVE] = enabled }
     }
 
-    suspend fun setSpeakResponses(enabled: Boolean) {
-        context.vivaDataStore.edit { it[Keys.VOICE_SPEAK_RESPONSES] = enabled }
-    }
+    // ---- STT Role Settings ----
 
-    suspend fun setAutoSendAfterRecognition(enabled: Boolean) {
-        context.vivaDataStore.edit { it[Keys.VOICE_AUTO_SEND] = enabled }
-    }
-
-    suspend fun setVoiceLanguage(language: VoiceLanguageOption) {
-        context.vivaDataStore.edit { it[Keys.VOICE_LANGUAGE] = language.id }
-    }
-
-    suspend fun setSelectedTtsVoiceName(voiceName: String?) {
+    suspend fun saveSttConfig(config: SttProviderConfig) {
         context.vivaDataStore.edit { prefs ->
-            if (voiceName.isNullOrBlank()) {
-                prefs.remove(Keys.VOICE_TTS_VOICE_NAME)
-            } else {
-                prefs[Keys.VOICE_TTS_VOICE_NAME] = voiceName
-            }
+            prefs[Keys.STT_PROVIDER_TYPE] = config.providerType.id
+            prefs[Keys.STT_USE_CHAT_CREDS] = config.useChatProviderCredentials
+            prefs[Keys.STT_BASE_URL] = config.baseUrl.trim()
+            prefs[Keys.STT_MODEL_ID] = config.modelId.trim()
+            prefs[Keys.STT_LANGUAGE] = config.language.id
+            prefs[Keys.STT_TIMEOUT_SEC] = config.timeoutSeconds
+                .coerceIn(SttProviderConfig.MIN_TIMEOUT_SECONDS, SttProviderConfig.MAX_TIMEOUT_SECONDS)
+            prefs[Keys.STT_ALLOW_LOCAL_HTTP] = config.allowLocalHttp
         }
     }
 
-    suspend fun setSpeechRate(rate: Float) {
-        val clamped = rate.coerceIn(VoiceSettings.MIN_SPEECH_RATE, VoiceSettings.MAX_SPEECH_RATE)
-        context.vivaDataStore.edit { it[Keys.VOICE_SPEECH_RATE] = clamped }
+    // ---- TTS Role Settings ----
+
+    suspend fun saveTtsConfig(config: TtsProviderConfig) {
+        context.vivaDataStore.edit { prefs ->
+            prefs[Keys.TTS_PROVIDER_TYPE] = config.providerType.id
+            prefs[Keys.TTS_USE_CHAT_CREDS] = config.useChatProviderCredentials
+            prefs[Keys.TTS_BASE_URL] = config.baseUrl.trim()
+            prefs[Keys.TTS_MODEL_ID] = config.modelId.trim()
+            prefs[Keys.TTS_VOICE_ID] = config.voiceId.trim()
+            prefs[Keys.TTS_OUTPUT_FORMAT] = config.outputFormat.id
+            prefs[Keys.TTS_SPEED] = config.speed.coerceIn(TtsProviderConfig.MIN_SPEED, TtsProviderConfig.MAX_SPEED)
+            prefs[Keys.TTS_PITCH] = config.pitch.coerceIn(TtsProviderConfig.MIN_PITCH, TtsProviderConfig.MAX_PITCH)
+            prefs[Keys.TTS_TIMEOUT_SEC] = config.timeoutSeconds
+                .coerceIn(TtsProviderConfig.MIN_TIMEOUT_SECONDS, TtsProviderConfig.MAX_TIMEOUT_SECONDS)
+            prefs[Keys.TTS_ALLOW_LOCAL_HTTP] = config.allowLocalHttp
+        }
     }
 
-    suspend fun setPitch(pitch: Float) {
-        val clamped = pitch.coerceIn(VoiceSettings.MIN_PITCH, VoiceSettings.MAX_PITCH)
-        context.vivaDataStore.edit { it[Keys.VOICE_PITCH] = clamped }
+    // ---- Voice Behavior Settings ----
+
+    suspend fun setVoiceAutoSend(enabled: Boolean) {
+        context.vivaDataStore.edit { it[Keys.VOICE_AUTO_SEND] = enabled }
     }
 
-    suspend fun setContinuousVoiceMode(enabled: Boolean) {
-        context.vivaDataStore.edit { it[Keys.VOICE_CONTINUOUS_MODE] = enabled }
+    suspend fun setVoiceAutoPlay(enabled: Boolean) {
+        context.vivaDataStore.edit { it[Keys.VOICE_AUTO_PLAY] = enabled }
+    }
+
+    suspend fun setVoiceMaxRecordingSeconds(seconds: Int) {
+        val clamped = seconds.coerceIn(
+            VoiceBehaviorSettings.MIN_MAX_RECORDING_SECONDS,
+            VoiceBehaviorSettings.MAX_MAX_RECORDING_SECONDS,
+        )
+        context.vivaDataStore.edit { it[Keys.VOICE_MAX_RECORDING_SEC] = clamped }
+    }
+
+    suspend fun setVoiceSpokenProgressUpdates(enabled: Boolean) {
+        context.vivaDataStore.edit { it[Keys.VOICE_SPOKEN_PROGRESS] = enabled }
+    }
+
+    suspend fun setVoiceStopAudioOnLeaveScreen(enabled: Boolean) {
+        context.vivaDataStore.edit { it[Keys.VOICE_STOP_ON_LEAVE] = enabled }
+    }
+
+    suspend fun setSttPrivacyDisclosureAccepted(accepted: Boolean) {
+        context.vivaDataStore.edit { it[Keys.VOICE_STT_PRIVACY_ACCEPTED] = accepted }
+    }
+
+    suspend fun setTtsPrivacyDisclosureAccepted(accepted: Boolean) {
+        context.vivaDataStore.edit { it[Keys.VOICE_TTS_PRIVACY_ACCEPTED] = accepted }
     }
 }

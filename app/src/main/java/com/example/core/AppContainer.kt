@@ -13,16 +13,25 @@ import com.example.data.repository.ProviderStore
 import com.example.data.repository.SettingsStore
 import com.example.data.security.AndroidKeystoreCredentialVault
 import com.example.data.security.CredentialVault
+import com.example.data.voice.AndroidApiAudioPlayer
 import com.example.data.voice.AndroidAudioFocusController
-import com.example.data.voice.AndroidTtsSpeechManager
-import com.example.data.voice.AndroidVoiceSpeechEngine
+import com.example.data.voice.AndroidAudioRecorderManager
 import com.example.data.voice.AudioFocusController
-import com.example.data.voice.TtsSpeechManager
-import com.example.data.voice.VoiceSpeechEngine
+import com.example.data.voice.ElevenLabsSttAdapter
+import com.example.data.voice.ElevenLabsTtsAdapter
+import com.example.data.voice.GeminiSttAdapter
+import com.example.data.voice.GeminiTtsAdapter
+import com.example.data.voice.OpenAiSttAdapter
+import com.example.data.voice.OpenAiTtsAdapter
+import com.example.data.voice.OpenRouterSttAdapter
+import com.example.data.voice.OpenRouterTtsAdapter
+import com.example.data.voice.VoiceAdapterRegistry
+import com.example.data.voice.VoiceApiAudioPlayer
+import com.example.data.voice.VoiceAudioRecorder
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+    val appContext: Context = context.applicationContext
 
     val database: VivaDatabase by lazy { VivaDatabase.create(appContext) }
 
@@ -52,7 +61,7 @@ class AppContainer(context: Context) {
         AndroidNetworkAvailabilityChecker(appContext)
     }
 
-    // No logging interceptor attached to avoid ever logging Authorization headers or secrets
+    // No logging interceptor attached to avoid ever logging Authorization headers, API keys, or audio payloads
     val baseHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .followRedirects(false)
@@ -78,12 +87,30 @@ class AppContainer(context: Context) {
         )
     }
 
-    val voiceSpeechEngine: VoiceSpeechEngine by lazy {
-        AndroidVoiceSpeechEngine(appContext)
+    // Revised Phase 4: API-based STT & TTS adapters (zero SpeechRecognizer / zero Android TextToSpeech)
+    val voiceAdapterRegistry: VoiceAdapterRegistry by lazy {
+        VoiceAdapterRegistry(
+            sttAdapters = listOf(
+                GeminiSttAdapter(baseHttpClient),
+                OpenAiSttAdapter(baseHttpClient),
+                ElevenLabsSttAdapter(baseHttpClient),
+                OpenRouterSttAdapter(baseHttpClient),
+            ),
+            ttsAdapters = listOf(
+                GeminiTtsAdapter(baseHttpClient),
+                OpenAiTtsAdapter(baseHttpClient),
+                ElevenLabsTtsAdapter(baseHttpClient),
+                OpenRouterTtsAdapter(baseHttpClient),
+            ),
+        )
     }
 
-    val ttsSpeechManager: TtsSpeechManager by lazy {
-        AndroidTtsSpeechManager(appContext)
+    val audioRecorderManager: VoiceAudioRecorder by lazy {
+        AndroidAudioRecorderManager(appContext)
+    }
+
+    val apiAudioPlayer: VoiceApiAudioPlayer by lazy {
+        AndroidApiAudioPlayer(appContext)
     }
 
     val audioFocusController: AudioFocusController by lazy {

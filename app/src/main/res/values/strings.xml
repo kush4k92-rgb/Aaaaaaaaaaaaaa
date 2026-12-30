@@ -55,14 +55,14 @@
     <string name="voice_unavailable">Speech recognition is unavailable on this device.</string>
     <string name="voice_stop">Stop</string>
 
-    <string name="voice_pref_speak_responses">Speak responses</string>
-    <string name="voice_pref_speak_responses_desc">Read AI replies aloud using Android Text-to-Speech</string>
-    <string name="voice_pref_auto_send">Auto-send after recognition</string>
-    <string name="voice_pref_auto_send_desc">Send transcript automatically once speech finishes; turn off to review and edit first</string>
-    <string name="voice_pref_continuous">Continuous conversation mode</string>
-    <string name="voice_pref_continuous_desc">Automatically resume listening after viva finishes speaking. Uses extra battery and stays active only while Voice Mode is open in foreground (stops after repeated silence or 5m limit).</string>
-    <string name="voice_pref_language_title">Recognition &amp; Speech Language</string>
-    <string name="voice_pref_rate_title">Speech Rate</string>
+    <string name="voice_pref_speak_responses">Auto-play assistant audio</string>
+    <string name="voice_pref_speak_responses_desc">Generate and play spoken replies using your configured API TTS provider</string>
+    <string name="voice_pref_auto_send">Auto-send transcript</string>
+    <string name="voice_pref_auto_send_desc">Send transcript automatically once API STT finishes; turn off to review and edit first</string>
+    <string name="voice_pref_continuous">Spoken progress updates</string>
+    <string name="voice_pref_continuous_desc">Play a brief API TTS status cue while waiting for AI replies (adds extra latency and API cost).</string>
+    <string name="voice_pref_language_title">STT Language</string>
+    <string name="voice_pref_rate_title">Voice Speed</string>
     <string name="voice_pref_pitch_title">Voice Pitch</string>
 
     <string name="action_chat">Chat</string>
@@ -119,7 +119,7 @@
     <string name="settings_provider_title">AI Providers</string>
     <string name="settings_provider_subtitle">OpenAI-compatible adapters · Encrypted via Keystore</string>
     <string name="settings_voice_title">Voice &amp; Audio</string>
-    <string name="settings_voice_subtitle">Language, TTS voice, rate, pitch &amp; continuous mode</string>
+    <string name="settings_voice_subtitle">API STT &amp; TTS providers, models, voices &amp; behavior</string>
     <string name="settings_permissions_title">Permissions</string>
     <string name="settings_permissions_subtitle">Live device permission status &amp; controls</string>
     <string name="settings_controller_title">Controller &amp; Logs</string>
@@ -127,7 +127,7 @@
     <string name="settings_skills_title">Skills</string>
     <string name="settings_skills_subtitle">Versioned skill package registry · Phase 10</string>
     <string name="settings_about_title">About viva</string>
-    <string name="settings_about_subtitle">v0.4.0 · Phase 4 Voice &amp; Spoken AI</string>
+    <string name="settings_about_subtitle">v0.4.0 (revised) · API STT &amp; TTS Voice</string>
 
     <string name="pref_reduced_motion">Reduced motion</string>
     <string name="pref_reduced_motion_desc">Minimize orb rings and transition animations</string>

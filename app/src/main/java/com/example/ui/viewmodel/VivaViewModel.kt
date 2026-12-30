@@ -1,6 +1,9 @@
 package com.example.ui.viewmodel
 
-import android.content.Intent
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -15,9 +18,11 @@ import com.example.data.repository.ConversationRepository
 import com.example.data.repository.ProviderStore
 import com.example.data.repository.SettingsStore
 import com.example.data.repository.VivaPreferences
+import com.example.data.security.CredentialVault
 import com.example.data.voice.AudioFocusController
-import com.example.data.voice.TtsSpeechManager
-import com.example.data.voice.VoiceSpeechEngine
+import com.example.data.voice.VoiceAdapterRegistry
+import com.example.data.voice.VoiceApiAudioPlayer
+import com.example.data.voice.VoiceAudioRecorder
 import com.example.domain.chat.ContextWindowBuilder
 import com.example.domain.chat.ConversationSummarizer
 import com.example.domain.model.AuditLevel
@@ -28,14 +33,20 @@ import com.example.domain.provider.ActiveProviderHandle
 import com.example.domain.provider.ChatCompletionRequest
 import com.example.domain.provider.ChatStreamEvent
 import com.example.domain.provider.ProviderConnectionState
-import com.example.domain.voice.TtsStatusSnapshot
+import com.example.domain.voice.ApiVoiceSettingsBundle
+import com.example.domain.voice.ApiVoiceUiState
+import com.example.domain.voice.ResolvedVoiceCredentials
+import com.example.domain.voice.SttProviderConfig
+import com.example.domain.voice.TtsProviderConfig
+import com.example.domain.voice.TtsVoiceInfo
 import com.example.domain.voice.VoiceAiTurnOutcome
+import com.example.domain.voice.VoiceAudioFormat
 import com.example.domain.voice.VoiceLanguageOption
-import com.example.domain.voice.VoiceSessionController
-import com.example.domain.voice.VoiceSessionState
-import com.example.domain.voice.VoiceSettings
+import com.example.domain.voice.VoicePipelineController
+import com.example.domain.voice.VoicePipelineState
+import com.example.domain.voice.VoiceProviderType
+import com.example.domain.voice.VoiceTestStatus
 import com.example.domain.voice.VoiceUiEffect
-import com.example.domain.voice.VoiceUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,13 +75,16 @@ data class ActiveGenerationState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VivaViewModel(
+    private val appContext: Context,
     private val conversationRepository: ConversationRepository,
     private val auditLogRepository: AuditLogRepository,
     private val settingsStore: SettingsStore,
     private val providerStore: ProviderStore,
     private val adapterRegistry: ProviderAdapterRegistry,
-    private val voiceSpeechEngine: VoiceSpeechEngine,
-    private val ttsSpeechManager: TtsSpeechManager,
+    private val credentialVault: CredentialVault,
+    private val voiceAdapterRegistry: VoiceAdapterRegistry,
+    private val audioRecorder: VoiceAudioRecorder,
+    private val apiAudioPlayer: VoiceApiAudioPlayer,
     private val audioFocusController: AudioFocusController,
 ) : ViewModel() {
 
@@ -120,21 +134,53 @@ class VivaViewModel(
     val preferences: StateFlow<VivaPreferences> = settingsStore.preferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, VivaPreferences())
 
-    private val voiceSettingsFlow: StateFlow<VoiceSettings> = preferences
+    private val _hasDedicatedSttKey = MutableStateFlow(credentialVault.hasKey(SttProviderConfig.VAULT_SLOT_KEY))
+    val hasDedicatedSttKey: StateFlow<Boolean> = _hasDedicatedSttKey.asStateFlow()
+
+    private val _hasDedicatedTtsKey = MutableStateFlow(credentialVault.hasKey(TtsProviderConfig.VAULT_SLOT_KEY))
+    val hasDedicatedTtsKey: StateFlow<Boolean> = _hasDedicatedTtsKey.asStateFlow()
+
+    private val voiceSettingsFlow: StateFlow<ApiVoiceSettingsBundle> = preferences
         .map { it.voice }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, VoiceSettings())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ApiVoiceSettingsBundle())
 
     val auditLogs: StateFlow<List<AuditLogEntity>> = auditLogRepository.recentLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val voiceController: VoiceSessionController = VoiceSessionController(
+    private val voiceController: VoicePipelineController = VoicePipelineController(
         scope = viewModelScope,
-        speechEngine = voiceSpeechEngine,
-        ttsManager = ttsSpeechManager,
+        recorder = audioRecorder,
+        player = apiAudioPlayer,
         audioFocusController = audioFocusController,
-        voiceSettingsFlow = voiceSettingsFlow,
+        adapterRegistry = voiceAdapterRegistry,
+        settingsFlow = voiceSettingsFlow,
+        resolveSttCredentials = ::resolveSttCredentials,
+        resolveTtsCredentials = ::resolveTtsCredentials,
+        hasMicPermission = ::hasMicrophonePermission,
         onSubmitTranscriptToAi = ::submitVoiceTranscriptAndAwaitReply,
         onCancelAiTurn = ::stopGenerating,
+        onAcceptSttPrivacy = {
+            viewModelScope.launch {
+                settingsStore.setSttPrivacyDisclosureAccepted(true)
+                auditLogRepository.record(
+                    AuditLevel.INFO,
+                    "voice",
+                    "VOICE_PRIVACY_STT_OK",
+                    "User acknowledged first-use STT audio upload disclosure",
+                )
+            }
+        },
+        onAcceptTtsPrivacy = {
+            viewModelScope.launch {
+                settingsStore.setTtsPrivacyDisclosureAccepted(true)
+                auditLogRepository.record(
+                    AuditLevel.INFO,
+                    "voice",
+                    "VOICE_PRIVACY_TTS_OK",
+                    "User acknowledged first-use TTS text upload disclosure",
+                )
+            }
+        },
         onRecordAudit = { level, code, msg ->
             viewModelScope.launch {
                 auditLogRepository.record(level, "voice", code, msg)
@@ -142,26 +188,33 @@ class VivaViewModel(
         },
     )
 
-    val voiceUiState: StateFlow<VoiceUiState> = voiceController.uiState
-    val ttsStatus: StateFlow<TtsStatusSnapshot> = voiceController.ttsStatus
+    val voiceUiState: StateFlow<ApiVoiceUiState> = voiceController.uiState
     val voiceEffects: SharedFlow<VoiceUiEffect> = voiceController.effects
+    val sttTestStatus: StateFlow<VoiceTestStatus> = voiceController.sttTestStatus
+    val ttsTestStatus: StateFlow<VoiceTestStatus> = voiceController.ttsTestStatus
+    val loadedTtsVoices: StateFlow<List<TtsVoiceInfo>> = voiceController.loadedTtsVoices
+    val isLoadingVoices: StateFlow<Boolean> = voiceController.isLoadingVoices
+    val voicesLoadMessage: StateFlow<String?> = voiceController.voicesLoadMessage
 
     val orbState: StateFlow<OrbVisualState> = voiceUiState
         .map { state ->
-            when (state.sessionState) {
-                VoiceSessionState.IDLE -> OrbVisualState.IDLE
-                VoiceSessionState.REQUESTING_PERMISSION -> OrbVisualState.REQUESTING_PERMISSION
-                VoiceSessionState.LISTENING -> OrbVisualState.LISTENING
-                VoiceSessionState.RECOGNIZING,
-                VoiceSessionState.AI_PROCESSING,
-                VoiceSessionState.REVIEWING_TRANSCRIPT,
+            when (state.state) {
+                VoicePipelineState.IDLE, VoicePipelineState.STOPPED -> OrbVisualState.IDLE
+                VoicePipelineState.REQUESTING_MIC_PERMISSION -> OrbVisualState.REQUESTING_PERMISSION
+                VoicePipelineState.RECORDING -> OrbVisualState.LISTENING
+                VoicePipelineState.UPLOADING_AUDIO,
+                VoicePipelineState.TRANSCRIBING,
+                VoicePipelineState.TRANSCRIPT_READY,
+                VoicePipelineState.AI_PROCESSING,
+                VoicePipelineState.SYNTHESIZING_SPEECH,
+                VoicePipelineState.BUFFERING_AUDIO,
                 -> OrbVisualState.PROCESSING
-                VoiceSessionState.SPEAKING -> OrbVisualState.SPEAKING
-                VoiceSessionState.PERMISSION_DENIED -> OrbVisualState.DENIED
-                VoiceSessionState.UNAVAILABLE -> OrbVisualState.UNAVAILABLE
-                VoiceSessionState.PAUSED,
-                VoiceSessionState.ERROR,
-                -> OrbVisualState.ERROR
+                VoicePipelineState.PLAYING_API_AUDIO -> OrbVisualState.SPEAKING
+                VoicePipelineState.PAUSED -> OrbVisualState.IDLE
+                VoicePipelineState.FAILED -> when (state.error?.stage) {
+                    com.example.domain.voice.VoiceStage.PERMISSION -> OrbVisualState.DENIED
+                    else -> OrbVisualState.ERROR
+                }
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OrbVisualState.IDLE)
@@ -192,7 +245,7 @@ class VivaViewModel(
                 level = AuditLevel.INFO,
                 module = "app",
                 code = "SESSION_INIT",
-                message = "viva v0.4.0 initialized (Phase 4 Voice & Speech)",
+                message = "viva v0.4.0 (revised) initialized — API-based STT & TTS pipeline",
             )
         }
     }
@@ -788,7 +841,65 @@ class VivaViewModel(
         return filename to markdown
     }
 
-    // ---- Phase 4 Voice Conversation Actions ----
+    // ---- Revised Phase 4: API-Based Voice Pipeline Actions ----
+
+    private fun hasMicrophonePermission(): Boolean =
+        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private suspend fun resolveSttCredentials(config: SttProviderConfig): ResolvedVoiceCredentials {
+        if (config.useChatProviderCredentials) {
+            val chatHandle = providerStore.getActiveProviderHandle()
+            val apiKey = chatHandle?.loadApiKey()
+            val baseUrl = if (config.providerType == VoiceProviderType.GEMINI &&
+                chatHandle?.config?.baseUrl?.contains("generativelanguage.googleapis.com", ignoreCase = true) == true
+            ) {
+                chatHandle.config.baseUrl
+            } else {
+                config.baseUrl.ifBlank { config.providerType.defaultSttBaseUrl }
+            }
+            return ResolvedVoiceCredentials(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                allowLocalHttp = config.allowLocalHttp || (chatHandle?.config?.allowLocalHttp ?: false),
+                sourceLabel = chatHandle?.let { "Chat Provider (${it.config.displayName})" }
+                    ?: "No active Chat provider",
+            )
+        }
+        return ResolvedVoiceCredentials(
+            baseUrl = config.baseUrl.ifBlank { config.providerType.defaultSttBaseUrl },
+            apiKey = credentialVault.getKey(SttProviderConfig.VAULT_SLOT_KEY),
+            allowLocalHttp = config.allowLocalHttp,
+            sourceLabel = "Dedicated STT Key (Keystore)",
+        )
+    }
+
+    private suspend fun resolveTtsCredentials(config: TtsProviderConfig): ResolvedVoiceCredentials {
+        if (config.useChatProviderCredentials) {
+            val chatHandle = providerStore.getActiveProviderHandle()
+            val apiKey = chatHandle?.loadApiKey()
+            val baseUrl = if (config.providerType == VoiceProviderType.GEMINI &&
+                chatHandle?.config?.baseUrl?.contains("generativelanguage.googleapis.com", ignoreCase = true) == true
+            ) {
+                chatHandle.config.baseUrl
+            } else {
+                config.baseUrl.ifBlank { config.providerType.defaultTtsBaseUrl }
+            }
+            return ResolvedVoiceCredentials(
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                allowLocalHttp = config.allowLocalHttp || (chatHandle?.config?.allowLocalHttp ?: false),
+                sourceLabel = chatHandle?.let { "Chat Provider (${it.config.displayName})" }
+                    ?: "No active Chat provider",
+            )
+        }
+        return ResolvedVoiceCredentials(
+            baseUrl = config.baseUrl.ifBlank { config.providerType.defaultTtsBaseUrl },
+            apiKey = credentialVault.getKey(TtsProviderConfig.VAULT_SLOT_KEY),
+            allowLocalHttp = config.allowLocalHttp,
+            sourceLabel = "Dedicated TTS Key (Keystore)",
+        )
+    }
 
     fun onVoiceScreenEntered() = voiceController.onVoiceScreenEntered()
 
@@ -798,126 +909,156 @@ class VivaViewModel(
 
     fun onVoicePermissionResult(granted: Boolean) = voiceController.onPermissionResult(granted)
 
-    fun onVoiceMicOrBargeInTapped() = voiceController.onMicOrBargeInTapped()
+    fun onVoiceMicTapped() = voiceController.onPrimaryMicActionTapped()
 
-    fun cancelVoiceListening() = voiceController.cancelListening()
+    fun cancelVoiceRecording() = voiceController.cancelRecording()
 
-    fun stopVoiceSpeaking() = voiceController.stopSpeaking()
+    fun retryVoiceTranscription() = voiceController.retryTranscription()
 
-    fun stopVoiceAiGeneration() = voiceController.stopGeneratingAi()
-
-    fun stopContinuousVoiceSession() = voiceController.stopContinuousSession()
+    fun discardPreservedRecording() = voiceController.discardPreservedRecording()
 
     fun updateVoiceEditableTranscript(text: String) = voiceController.updateEditableTranscript(text)
 
-    fun sendVoiceEditedTranscript() = voiceController.sendEditedTranscript()
+    fun sendVoiceTranscript() = voiceController.sendTranscript()
 
-    fun retryVoiceAiTurn() = voiceController.retryLastAiTranscript()
+    fun retryVoiceAiTurn() = voiceController.retryAiTurn()
+
+    fun retryVoiceSpeechSynthesis() = voiceController.retrySpeechSynthesis()
 
     fun readPendingCodeBlockAloud() = voiceController.readPendingCodeBlockAloud()
 
+    fun toggleVoicePauseResume() = voiceController.togglePauseResumePlayback()
+
+    fun stopAllVoice() = voiceController.stopAll(clearTranscript = false, reason = null)
+
     fun switchVoiceToTypedChat() = voiceController.switchToTypedChat()
 
-    fun openProvidersFromVoiceError() = voiceController.openProvidersFromVoiceError()
+    fun openProvidersFromVoiceError() = voiceController.openChatProviders()
 
-    fun setSpeakResponses(enabled: Boolean) {
+    fun confirmSttPrivacyAndUpload() = voiceController.confirmSttPrivacyAndUpload()
+
+    fun declineSttPrivacyAndDiscard() = voiceController.declineSttPrivacyAndDiscard()
+
+    fun confirmTtsPrivacyAndSpeak() = voiceController.confirmTtsPrivacyAndSpeak()
+
+    fun declineTtsPrivacy() = voiceController.declineTtsPrivacy()
+
+    // ---- Voice Settings Persistence & Encrypted Keys ----
+
+    fun updateSttConfig(transform: (SttProviderConfig) -> SttProviderConfig) {
         viewModelScope.launch {
-            settingsStore.setSpeakResponses(enabled)
-            if (!enabled) ttsSpeechManager.stopSpeaking()
-            auditLogRepository.record(
-                AuditLevel.INFO,
-                "voice",
-                "VOICE_PREF_SPEAK",
-                "Set speakResponses=$enabled",
+            val current = preferences.value.voice.stt
+            val updated = transform(current)
+            settingsStore.saveSttConfig(updated)
+        }
+    }
+
+    fun selectSttProviderType(type: VoiceProviderType) {
+        updateSttConfig {
+            it.copy(
+                providerType = type,
+                baseUrl = type.defaultSttBaseUrl,
+                modelId = type.suggestedSttModel,
             )
         }
+        viewModelScope.launch {
+            auditLogRepository.record(AuditLevel.INFO, "voice", "STT_PROVIDER_CHANGED", "Selected STT provider=${type.id}")
+        }
     }
 
-    fun setAutoSendVoice(enabled: Boolean) {
+    fun saveDedicatedSttApiKey(plainKey: String) {
+        val trimmed = plainKey.trim()
+        if (trimmed.isEmpty()) return
+        credentialVault.saveKey(SttProviderConfig.VAULT_SLOT_KEY, trimmed)
+        _hasDedicatedSttKey.value = credentialVault.hasKey(SttProviderConfig.VAULT_SLOT_KEY)
         viewModelScope.launch {
-            settingsStore.setAutoSendAfterRecognition(enabled)
-            auditLogRepository.record(
-                AuditLevel.INFO,
-                "voice",
-                "VOICE_PREF_AUTOSEND",
-                "Set autoSendAfterRecognition=$enabled",
+            auditLogRepository.record(AuditLevel.SUCCESS, "voice", "STT_KEY_SAVED", "Saved encrypted dedicated STT API key")
+        }
+    }
+
+    fun clearDedicatedSttApiKey() {
+        credentialVault.deleteKey(SttProviderConfig.VAULT_SLOT_KEY)
+        _hasDedicatedSttKey.value = credentialVault.hasKey(SttProviderConfig.VAULT_SLOT_KEY)
+        viewModelScope.launch {
+            auditLogRepository.record(AuditLevel.INFO, "voice", "STT_KEY_CLEARED", "Removed dedicated STT API key")
+        }
+    }
+
+    fun updateTtsConfig(transform: (TtsProviderConfig) -> TtsProviderConfig) {
+        viewModelScope.launch {
+            val current = preferences.value.voice.tts
+            val updated = transform(current)
+            settingsStore.saveTtsConfig(updated)
+        }
+    }
+
+    fun selectTtsProviderType(type: VoiceProviderType) {
+        val supportedFormats = VoiceAudioFormat.supportedForTts(type)
+        voiceController.clearLoadedVoices()
+        updateTtsConfig {
+            it.copy(
+                providerType = type,
+                baseUrl = type.defaultTtsBaseUrl,
+                modelId = type.suggestedTtsModel,
+                voiceId = type.suggestedVoiceId,
+                outputFormat = supportedFormats.first(),
             )
         }
-    }
-
-    fun setVoiceLanguage(language: VoiceLanguageOption) {
         viewModelScope.launch {
-            settingsStore.setVoiceLanguage(language)
-            val updated = preferences.value.voice.copy(language = language)
-            ttsSpeechManager.refreshLanguageSupport(updated)
-            auditLogRepository.record(
-                AuditLevel.INFO,
-                "voice",
-                "VOICE_PREF_LANG",
-                "Set voiceLanguage=${language.id}",
-            )
+            auditLogRepository.record(AuditLevel.INFO, "voice", "TTS_PROVIDER_CHANGED", "Selected TTS provider=${type.id}")
         }
     }
 
-    fun setSelectedTtsVoiceName(voiceName: String?) {
+    fun saveDedicatedTtsApiKey(plainKey: String) {
+        val trimmed = plainKey.trim()
+        if (trimmed.isEmpty()) return
+        credentialVault.saveKey(TtsProviderConfig.VAULT_SLOT_KEY, trimmed)
+        _hasDedicatedTtsKey.value = credentialVault.hasKey(TtsProviderConfig.VAULT_SLOT_KEY)
         viewModelScope.launch {
-            settingsStore.setSelectedTtsVoiceName(voiceName)
-            val updated = preferences.value.voice.copy(selectedTtsVoiceName = voiceName)
-            ttsSpeechManager.refreshLanguageSupport(updated)
-            auditLogRepository.record(
-                AuditLevel.INFO,
-                "voice",
-                "VOICE_PREF_TTS_VOICE",
-                "Selected TTS voice=${voiceName ?: "default"}",
-            )
+            auditLogRepository.record(AuditLevel.SUCCESS, "voice", "TTS_KEY_SAVED", "Saved encrypted dedicated TTS API key")
         }
     }
 
-    fun setVoiceSpeechRate(rate: Float) {
+    fun clearDedicatedTtsApiKey() {
+        credentialVault.deleteKey(TtsProviderConfig.VAULT_SLOT_KEY)
+        _hasDedicatedTtsKey.value = credentialVault.hasKey(TtsProviderConfig.VAULT_SLOT_KEY)
         viewModelScope.launch {
-            settingsStore.setSpeechRate(rate)
+            auditLogRepository.record(AuditLevel.INFO, "voice", "TTS_KEY_CLEARED", "Removed dedicated TTS API key")
         }
     }
 
-    fun setVoicePitch(pitch: Float) {
+    fun setVoiceAutoSend(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setVoiceAutoSend(enabled) }
+    }
+
+    fun setVoiceAutoPlay(enabled: Boolean) {
         viewModelScope.launch {
-            settingsStore.setPitch(pitch)
+            settingsStore.setVoiceAutoPlay(enabled)
+            if (!enabled) apiAudioPlayer.stopAndRelease()
         }
     }
 
-    fun setContinuousVoiceMode(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setContinuousVoiceMode(enabled)
-            if (!enabled) {
-                voiceController.stopContinuousSession()
-            }
-            auditLogRepository.record(
-                AuditLevel.INFO,
-                "voice",
-                "VOICE_PREF_CONTINUOUS",
-                "Set continuousMode=$enabled",
-            )
-        }
+    fun setVoiceMaxRecordingSeconds(seconds: Int) {
+        viewModelScope.launch { settingsStore.setVoiceMaxRecordingSeconds(seconds) }
     }
 
-    fun refreshTtsSupport() {
-        ttsSpeechManager.ensureInitialized(preferences.value.voice)
-        ttsSpeechManager.refreshLanguageSupport(preferences.value.voice)
+    fun setVoiceSpokenProgressUpdates(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setVoiceSpokenProgressUpdates(enabled) }
     }
 
-    fun previewTtsSettings() {
-        val current = preferences.value.voice
-        ttsSpeechManager.ensureInitialized(current)
-        ttsSpeechManager.previewSettings(current)
+    fun setVoiceStopAudioOnLeaveScreen(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setVoiceStopAudioOnLeaveScreen(enabled) }
     }
 
-    fun stopTtsPreview() {
-        ttsSpeechManager.stopSpeaking()
-    }
+    fun toggleSttTestRecording() = voiceController.toggleSttTestRecording()
 
-    fun buildInstallTtsDataIntent(): Intent = ttsSpeechManager.buildInstallVoiceDataIntent()
+    fun cancelSttTest() = voiceController.cancelSttTest()
 
-    fun isSpeechRecognitionAvailable(): Boolean = voiceSpeechEngine.isRecognitionAvailable()
+    fun runTtsTest() = voiceController.runTtsTest()
+
+    fun stopTtsTest() = voiceController.stopTtsTest()
+
+    fun loadTtsVoices() = voiceController.loadTtsVoices()
 
     fun logVoiceEvent(level: AuditLevel, code: String, message: String) {
         viewModelScope.launch {
@@ -1017,10 +1158,7 @@ class VivaViewModel(
 
     override fun onCleared() {
         activeStreamJob?.cancel()
-        voiceSpeechEngine.cancelAndRelease()
-        ttsSpeechManager.shutdown()
-        audioFocusController.unregisterDeviceRoutingMonitor()
-        audioFocusController.abandonFocus()
+        voiceController.release()
         super.onCleared()
     }
 
@@ -1032,13 +1170,16 @@ class VivaViewModel(
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return VivaViewModel(
+                appContext = container.appContext,
                 conversationRepository = container.conversationRepository,
                 auditLogRepository = container.auditLogRepository,
                 settingsStore = container.settingsStore,
                 providerStore = container.providerRepository,
                 adapterRegistry = container.providerAdapterRegistry,
-                voiceSpeechEngine = container.voiceSpeechEngine,
-                ttsSpeechManager = container.ttsSpeechManager,
+                credentialVault = container.credentialVault,
+                voiceAdapterRegistry = container.voiceAdapterRegistry,
+                audioRecorder = container.audioRecorderManager,
+                apiAudioPlayer = container.apiAudioPlayer,
                 audioFocusController = container.audioFocusController,
             ) as T
         }

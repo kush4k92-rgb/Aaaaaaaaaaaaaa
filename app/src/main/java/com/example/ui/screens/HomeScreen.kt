@@ -302,12 +302,11 @@ fun HomeScreen(
                                     ) {
                                         AssistantOrbSection(
                                             state = orbState,
-                                            rmsDb = voiceUiState.rmsDb,
+                                            rmsDb = (voiceUiState.rmsAmplitude * 12f).coerceIn(0f, 12f),
                                             reducedMotion = prefs.reducedMotion,
                                             statusMessage = voiceUiState.statusHeadline.takeIf { it.isNotBlank() },
                                             onStopVoice = {
-                                                viewModel.cancelVoiceListening()
-                                                viewModel.stopVoiceSpeaking()
+                                                viewModel.stopAllVoice()
                                             },
                                         )
                                     }

@@ -7,13 +7,14 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.HeadsetMic
 import androidx.compose.material.icons.outlined.Keyboard
@@ -45,9 +47,11 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -79,9 +83,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.domain.model.OrbVisualState
-import com.example.domain.voice.TtsSupportStatus
-import com.example.domain.voice.VoiceSessionState
+import com.example.domain.voice.VoiceAudioUtils
+import com.example.domain.voice.VoicePipelineState
+import com.example.domain.voice.VoiceStage
 import com.example.domain.voice.VoiceUiEffect
 import com.example.ui.components.AssistantOrbCanvas
 import com.example.ui.components.SafeMarkdownText
@@ -90,6 +94,7 @@ import com.example.ui.theme.VivaThemeDefaults
 import com.example.ui.viewmodel.ProviderViewModel
 import com.example.ui.viewmodel.VivaViewModel
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceAssistantScreen(
     viewModel: VivaViewModel,
@@ -105,7 +110,6 @@ fun VoiceAssistantScreen(
     val semantic = VivaThemeDefaults.semantic
 
     val voiceState by viewModel.voiceUiState.collectAsStateWithLifecycle()
-    val ttsStatus by viewModel.ttsStatus.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val activeGeneration by viewModel.activeGeneration.collectAsStateWithLifecycle()
@@ -125,8 +129,10 @@ fun VoiceAssistantScreen(
     }
 
     LaunchedEffect(autoStartListening) {
-        if (autoStartListening && voiceState.sessionState == VoiceSessionState.IDLE) {
-            viewModel.onVoiceMicOrBargeInTapped()
+        if (autoStartListening &&
+            (voiceState.state == VoicePipelineState.IDLE || voiceState.state == VoicePipelineState.STOPPED)
+        ) {
+            viewModel.onVoiceMicTapped()
         }
     }
 
@@ -152,20 +158,26 @@ fun VoiceAssistantScreen(
         onBack()
     }
 
-    val accentColor = when (voiceState.sessionState) {
-        VoiceSessionState.IDLE, VoiceSessionState.LISTENING -> MaterialTheme.colorScheme.primary
-        VoiceSessionState.SPEAKING -> semantic.success
-        VoiceSessionState.RECOGNIZING,
-        VoiceSessionState.REVIEWING_TRANSCRIPT,
-        VoiceSessionState.AI_PROCESSING,
-        VoiceSessionState.REQUESTING_PERMISSION,
+    val accentColor = when (voiceState.state) {
+        VoicePipelineState.IDLE,
+        VoicePipelineState.RECORDING,
+        -> MaterialTheme.colorScheme.primary
+        VoicePipelineState.PLAYING_API_AUDIO -> semantic.success
+        VoicePipelineState.REQUESTING_MIC_PERMISSION,
+        VoicePipelineState.UPLOADING_AUDIO,
+        VoicePipelineState.TRANSCRIBING,
+        VoicePipelineState.TRANSCRIPT_READY,
+        VoicePipelineState.AI_PROCESSING,
+        VoicePipelineState.SYNTHESIZING_SPEECH,
+        VoicePipelineState.BUFFERING_AUDIO,
         -> semantic.warning
-        VoiceSessionState.PAUSED -> semantic.neutral
-        VoiceSessionState.PERMISSION_DENIED,
-        VoiceSessionState.UNAVAILABLE,
-        VoiceSessionState.ERROR,
-        -> semantic.error
+        VoicePipelineState.PAUSED,
+        VoicePipelineState.STOPPED,
+        -> semantic.neutral
+        VoicePipelineState.FAILED -> semantic.error
     }
+
+    val rmsVisualDb = (voiceState.rmsAmplitude * 12f).coerceIn(0f, 12f)
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -192,7 +204,7 @@ fun VoiceAssistantScreen(
                     .widthIn(max = 680.dp)
                     .align(Alignment.Center),
             ) {
-                // Top bar: Back, Language quick-chip, Route indicator, Voice Settings
+                // Top Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -243,7 +255,7 @@ fun VoiceAssistantScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = prefs.voice.language.shortBadge,
+                                        text = "API Voice · ${prefs.voice.stt.language.shortBadge}",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onBackground,
                                     )
@@ -277,17 +289,6 @@ fun VoiceAssistantScreen(
                                 }
                             }
                         }
-
-                        if (activeProvider != null) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "${activeProvider!!.displayName} · ${activeProvider!!.modelId}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = semantic.textTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
 
                     IconButton(
@@ -302,90 +303,77 @@ fun VoiceAssistantScreen(
                     }
                 }
 
-                // Continuous conversation indicator banner
-                AnimatedVisibility(visible = voiceState.continuousSessionActive) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.GraphicEq,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Continuous mode · Turn ${voiceState.continuousTurnCount + 1}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                            }
-                            TextButton(
-                                onClick = { viewModel.stopContinuousVoiceSession() },
-                                modifier = Modifier.testTag("voice_stop_continuous_button"),
-                            ) {
-                                Text(
-                                    text = "Stop session",
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
-                    }
+                // Active Three-Role Strip (STT · Chat · TTS)
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RoleStatusPill(
+                        role = "STT",
+                        value = prefs.voice.stt.providerType.displayName,
+                        isWarning = !prefs.voice.stt.providerType.supportsAudioCapabilityByDefault,
+                        onClick = onOpenVoiceSettings,
+                    )
+                    RoleStatusPill(
+                        role = "Chat",
+                        value = activeProvider?.displayName ?: "Not set",
+                        isWarning = activeProvider == null,
+                        onClick = onOpenProviders,
+                    )
+                    RoleStatusPill(
+                        role = "TTS",
+                        value = prefs.voice.tts.providerType.displayName,
+                        isWarning = !prefs.voice.tts.providerType.supportsAudioCapabilityByDefault,
+                        onClick = onOpenVoiceSettings,
+                    )
                 }
 
-                // Main Scrollable Stage: Orb + Status + Transcript / AI Preview
+                // Main Scrollable Content
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     AssistantOrbCanvas(
                         state = orbState,
                         accentColor = accentColor,
-                        rmsDb = voiceState.rmsDb,
+                        rmsDb = rmsVisualDb,
                         reducedMotion = prefs.reducedMotion,
-                        size = 160.dp,
+                        size = 156.dp,
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     val headline = voiceState.statusHeadline.ifBlank {
-                        when (voiceState.sessionState) {
-                            VoiceSessionState.IDLE -> stringResource(R.string.voice_idle_headline)
-                            VoiceSessionState.LISTENING -> stringResource(R.string.voice_listening)
-                            VoiceSessionState.RECOGNIZING -> stringResource(R.string.voice_processing)
-                            VoiceSessionState.AI_PROCESSING -> stringResource(R.string.voice_waiting_ai)
-                            VoiceSessionState.SPEAKING -> stringResource(R.string.voice_speaking)
-                            else -> stringResource(R.string.voice_idle_headline)
+                        when (voiceState.state) {
+                            VoicePipelineState.IDLE, VoicePipelineState.STOPPED -> stringResource(R.string.voice_idle_headline)
+                            VoicePipelineState.REQUESTING_MIC_PERMISSION -> "Requesting microphone…"
+                            VoicePipelineState.RECORDING -> "Recording…"
+                            VoicePipelineState.UPLOADING_AUDIO -> "Uploading audio…"
+                            VoicePipelineState.TRANSCRIBING -> "Transcribing speech…"
+                            VoicePipelineState.TRANSCRIPT_READY -> "Transcript ready"
+                            VoicePipelineState.AI_PROCESSING -> stringResource(R.string.voice_waiting_ai)
+                            VoicePipelineState.SYNTHESIZING_SPEECH -> "Generating speech…"
+                            VoicePipelineState.BUFFERING_AUDIO -> "Buffering audio…"
+                            VoicePipelineState.PLAYING_API_AUDIO -> stringResource(R.string.voice_speaking)
+                            VoicePipelineState.PAUSED -> "Paused"
+                            VoicePipelineState.FAILED -> "Voice pipeline error"
                         }
                     }
 
                     Text(
                         text = headline,
                         style = MaterialTheme.typography.titleLarge,
-                        color = if (voiceState.sessionState == VoiceSessionState.LISTENING ||
-                            voiceState.sessionState == VoiceSessionState.SPEAKING
+                        color = if (voiceState.state == VoicePipelineState.RECORDING ||
+                            voiceState.state == VoicePipelineState.PLAYING_API_AUDIO
                         ) {
                             accentColor
                         } else {
@@ -393,6 +381,17 @@ fun VoiceAssistantScreen(
                         },
                         textAlign = TextAlign.Center,
                     )
+
+                    // Recording Timer
+                    if (voiceState.state == VoicePipelineState.RECORDING) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${VoiceAudioUtils.formatDuration(voiceState.recordingElapsedSec)} / ${VoiceAudioUtils.formatDuration(voiceState.maxRecordingSec)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("voice_recording_timer"),
+                        )
+                    }
 
                     voiceState.statusDetail?.takeIf { it.isNotBlank() }?.let { detail ->
                         Spacer(modifier = Modifier.height(6.dp))
@@ -404,74 +403,186 @@ fun VoiceAssistantScreen(
                         )
                     }
 
-                    if (voiceState.sessionState == VoiceSessionState.LISTENING ||
-                        voiceState.sessionState == VoiceSessionState.SPEAKING
-                    ) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        VoiceWaveformStrip(
-                            color = accentColor,
-                            rmsDb = if (voiceState.sessionState == VoiceSessionState.SPEAKING) 6f else voiceState.rmsDb,
-                            reducedMotion = prefs.reducedMotion,
-                        )
-                    } else if (voiceState.sessionState == VoiceSessionState.RECOGNIZING ||
-                        voiceState.sessionState == VoiceSessionState.AI_PROCESSING
-                    ) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.5.dp,
-                            color = accentColor,
-                        )
-                    }
-
-                    // Explicit TTS fallback or missing data banner
-                    ttsStatus.fallbackNotice?.takeIf {
-                        prefs.voice.speakResponses && it != voiceState.statusDetail
-                    }?.let { notice ->
-                        Spacer(modifier = Modifier.height(14.dp))
+                    // Active Audio Badge ("API Voice · <provider> · <model> · <voice>")
+                    voiceState.activeApiVoiceBadge?.let { badge ->
+                        Spacer(modifier = Modifier.height(8.dp))
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = semantic.warningContainer.copy(alpha = 0.7f),
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(999.dp),
+                            color = semantic.successContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, semantic.success.copy(alpha = 0.35f)),
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(
-                                    text = notice,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = semantic.warning,
-                                    modifier = Modifier.weight(1f),
+                                Icon(
+                                    imageVector = Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    tint = semantic.success,
+                                    modifier = Modifier.size(14.dp),
                                 )
-                                if (ttsStatus.supportStatus == TtsSupportStatus.MISSING_VOICE_DATA) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = semantic.success,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("voice_active_api_badge"),
+                                )
+                            }
+                        }
+                    }
+
+                    // Live Waveform / Progress Indicator
+                    when (voiceState.state) {
+                        VoicePipelineState.RECORDING,
+                        VoicePipelineState.PLAYING_API_AUDIO,
+                        -> {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            VoiceWaveformStrip(
+                                color = accentColor,
+                                rmsDb = if (voiceState.state == VoicePipelineState.PLAYING_API_AUDIO) 6f else rmsVisualDb,
+                                reducedMotion = prefs.reducedMotion,
+                            )
+                        }
+                        VoicePipelineState.REQUESTING_MIC_PERMISSION,
+                        VoicePipelineState.UPLOADING_AUDIO,
+                        VoicePipelineState.TRANSCRIBING,
+                        VoicePipelineState.AI_PROCESSING,
+                        VoicePipelineState.SYNTHESIZING_SPEECH,
+                        VoicePipelineState.BUFFERING_AUDIO,
+                        -> {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp),
+                                strokeWidth = 2.5.dp,
+                                color = accentColor,
+                            )
+                        }
+                        else -> Unit
+                    }
+
+                    // Honest Error Card (exact failing stage + actionable buttons)
+                    voiceState.error?.let { err ->
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = semantic.errorContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, semantic.error.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = semantic.error,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    TextButton(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(viewModel.buildInstallTtsDataIntent())
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("voice_install_tts_data_button"),
+                                    Text(
+                                        text = "${err.stage.label} · ${err.title}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = semantic.error,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = err.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (err.stage == VoiceStage.PERMISSION) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                    data = Uri.fromParts("package", context.packageName, null)
+                                                }
+                                                runCatching { context.startActivity(intent) }
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_open_app_settings_button"),
+                                        ) {
+                                            Text(stringResource(R.string.voice_open_system_settings))
+                                        }
+                                    }
+                                    if (voiceState.hasPreservedRecordingForRetry) {
+                                        Button(
+                                            onClick = { viewModel.retryVoiceTranscription() },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_retry_transcription_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Retry Transcription")
+                                        }
+                                        TextButton(
+                                            onClick = { viewModel.discardPreservedRecording() },
+                                            modifier = Modifier.testTag("voice_discard_recording_button"),
+                                        ) {
+                                            Text("Discard Audio")
+                                        }
+                                    }
+                                    if (err.stage == VoiceStage.CHAT && voiceState.transcriptText.isNotBlank() && err.isRetryable) {
+                                        FilledTonalButton(
+                                            onClick = { viewModel.retryVoiceAiTurn() },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_retry_ai_button"),
+                                        ) {
+                                            Text(stringResource(R.string.action_retry))
+                                        }
+                                    }
+                                    if ((err.stage == VoiceStage.TTS || err.stage == VoiceStage.DECODE || err.stage == VoiceStage.PLAYBACK) &&
+                                        voiceState.lastAssistantText.isNotBlank() && err.isRetryable
                                     ) {
-                                        Text("Install voice")
+                                        FilledTonalButton(
+                                            onClick = { viewModel.retryVoiceSpeechSynthesis() },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_retry_tts_button"),
+                                        ) {
+                                            Text("Retry Voice")
+                                        }
+                                    }
+                                    if (err.canEditVoiceSettings) {
+                                        OutlinedButton(
+                                            onClick = onOpenVoiceSettings,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_error_edit_settings_button"),
+                                        ) {
+                                            Text("Voice Settings")
+                                        }
+                                    }
+                                    if (err.canEditChatProviders) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.openProvidersFromVoiceError() },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_configure_provider_button"),
+                                        ) {
+                                            Text(stringResource(R.string.composer_open_provider))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Transcript review or live partial display
-                    val showEditableTranscript = voiceState.sessionState == VoiceSessionState.REVIEWING_TRANSCRIPT ||
-                        (
-                            (voiceState.sessionState == VoiceSessionState.ERROR ||
-                                voiceState.sessionState == VoiceSessionState.PAUSED) &&
-                                voiceState.editableTranscript.isNotBlank()
-                            )
-
-                    if (showEditableTranscript) {
-                        Spacer(modifier = Modifier.height(18.dp))
+                    // Transcript review / editable card
+                    if (voiceState.transcriptText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        val isEditable = voiceState.state == VoicePipelineState.TRANSCRIPT_READY ||
+                            voiceState.state == VoicePipelineState.FAILED ||
+                            voiceState.state == VoicePipelineState.STOPPED ||
+                            voiceState.state == VoicePipelineState.IDLE
                         Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
@@ -479,75 +590,73 @@ fun VoiceAssistantScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = stringResource(R.string.voice_recognized_transcript_label),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = voiceState.editableTranscript,
-                                    onValueChange = viewModel::updateVoiceEditableTranscript,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("voice_editable_transcript_input"),
-                                    maxLines = 5,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = semantic.borderSubtle,
-                                    ),
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Button(
-                                        onClick = { viewModel.sendVoiceEditedTranscript() },
-                                        enabled = voiceState.editableTranscript.trim().isNotEmpty(),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.testTag("voice_send_transcript_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.Send,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
+                                    Text(
+                                        text = if (isEditable) "API Transcript (editable)" else stringResource(R.string.voice_you_said_label),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    voiceState.detectedLanguage?.let { lang ->
+                                        Text(
+                                            text = lang,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = semantic.textTertiary,
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(stringResource(R.string.voice_send_to_ai))
                                     }
                                 }
-                            }
-                        }
-                    } else if (voiceState.partialTranscript.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text(
-                                    text = stringResource(R.string.voice_you_said_label),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = voiceState.partialTranscript,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    modifier = Modifier.testTag("voice_live_transcript_text"),
-                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                if (isEditable && voiceState.state == VoicePipelineState.TRANSCRIPT_READY) {
+                                    OutlinedTextField(
+                                        value = voiceState.transcriptText,
+                                        onValueChange = viewModel::updateVoiceEditableTranscript,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("voice_editable_transcript_input"),
+                                        maxLines = 5,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                            unfocusedBorderColor = semantic.borderSubtle,
+                                        ),
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        Button(
+                                            onClick = { viewModel.sendVoiceTranscript() },
+                                            enabled = voiceState.transcriptText.trim().isNotEmpty(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("voice_send_transcript_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(stringResource(R.string.voice_send_to_ai))
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        text = voiceState.transcriptText,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.testTag("voice_live_transcript_text"),
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Live AI Reply or Completed Reply Card
+                    // Live / Completed AI Assistant Text Preview
                     val assistantPreview = activeGeneration?.partialText?.takeIf { it.isNotBlank() }
-                        ?: voiceState.lastAssistantPreview
+                        ?: voiceState.lastAssistantText
                     if (assistantPreview.isNotBlank()) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Surface(
@@ -566,7 +675,7 @@ fun VoiceAssistantScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.VolumeUp,
                                             contentDescription = null,
-                                            tint = if (voiceState.sessionState == VoiceSessionState.SPEAKING) {
+                                            tint = if (voiceState.state == VoicePipelineState.PLAYING_API_AUDIO) {
                                                 semantic.success
                                             } else {
                                                 semantic.textSecondary
@@ -580,9 +689,9 @@ fun VoiceAssistantScreen(
                                             color = semantic.textSecondary,
                                         )
                                     }
-                                    if (ttsStatus.isSpeaking && ttsStatus.totalUtterances > 1) {
+                                    if (voiceState.totalPlaybackSegments > 1 && voiceState.activePlaybackSegment > 0) {
                                         Text(
-                                            text = "${ttsStatus.activeUtteranceIndex}/${ttsStatus.totalUtterances}",
+                                            text = "${voiceState.activePlaybackSegment}/${voiceState.totalPlaybackSegments}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = semantic.success,
                                         )
@@ -594,12 +703,13 @@ fun VoiceAssistantScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    if (voiceState.hasSpokenCodeBlock &&
-                                        voiceState.sessionState != VoiceSessionState.SPEAKING
+                                    if (voiceState.hasCodeBlockToRead &&
+                                        voiceState.state != VoicePipelineState.PLAYING_API_AUDIO &&
+                                        voiceState.state != VoicePipelineState.SYNTHESIZING_SPEECH
                                     ) {
                                         OutlinedButton(
                                             onClick = { viewModel.readPendingCodeBlockAloud() },
@@ -635,313 +745,323 @@ fun VoiceAssistantScreen(
                             }
                         }
                     }
-
-                    // Contextual quick recovery actions when denied / missing provider / retryable AI failure
-                    if (voiceState.sessionState == VoiceSessionState.PERMISSION_DENIED ||
-                        voiceState.showConfigureProviderAction ||
-                        voiceState.canRetryAi
-                    ) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (voiceState.sessionState == VoiceSessionState.PERMISSION_DENIED) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                            data = Uri.fromParts("package", context.packageName, null)
-                                        }
-                                        runCatching { context.startActivity(intent) }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.testTag("voice_open_app_settings_button"),
-                                ) {
-                                    Text(stringResource(R.string.voice_open_system_settings))
-                                }
-                            }
-                            if (voiceState.showConfigureProviderAction) {
-                                Button(
-                                    onClick = { viewModel.openProvidersFromVoiceError() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.testTag("voice_configure_provider_button"),
-                                ) {
-                                    Text(stringResource(R.string.composer_open_provider))
-                                }
-                            }
-                            if (voiceState.canRetryAi) {
-                                FilledTonalButton(
-                                    onClick = { viewModel.retryVoiceAiTurn() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.testTag("voice_retry_ai_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Refresh,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.action_retry))
-                                }
-                            }
-                        }
-                    }
                 }
 
-                // Bottom Control Dock: transparent active controls + always-reachable typed chat
+                // Bottom Control Dock
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, semantic.borderSubtle),
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            // Left slot: Cancel (while listening) OR Type Instead
-                            when (voiceState.sessionState) {
-                                VoiceSessionState.LISTENING -> {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .size(52.dp)
-                                                .clip(CircleShape)
-                                                .clickable { viewModel.cancelVoiceListening() }
-                                                .testTag("voice_cancel_button"),
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = stringResource(R.string.cd_voice_cancel),
-                                                    tint = MaterialTheme.colorScheme.onBackground,
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.dialog_cancel),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = semantic.textSecondary,
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .size(52.dp)
-                                                .clip(CircleShape)
-                                                .clickable { viewModel.switchVoiceToTypedChat() }
-                                                .testTag("voice_type_instead_button"),
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Keyboard,
-                                                    contentDescription = stringResource(R.string.cd_type_instead),
-                                                    tint = MaterialTheme.colorScheme.onBackground,
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.voice_type_instead),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = semantic.textSecondary,
-                                        )
-                                    }
-                                }
+                        // Left action: Cancel recording / Pause-Resume playback / Type instead
+                        when {
+                            voiceState.state == VoicePipelineState.RECORDING -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Close,
+                                    label = stringResource(R.string.dialog_cancel),
+                                    contentDescription = "Cancel recording",
+                                    sizeDp = 52,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    iconTint = MaterialTheme.colorScheme.onBackground,
+                                    testTag = "voice_cancel_button",
+                                    onClick = { viewModel.cancelVoiceRecording() },
+                                )
                             }
-
-                            // Center primary action
-                            when (voiceState.sessionState) {
-                                VoiceSessionState.AI_PROCESSING -> {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .size(72.dp)
-                                                .clip(CircleShape)
-                                                .clickable { viewModel.stopVoiceAiGeneration() }
-                                                .testTag("voice_stop_ai_button"),
-                                            shape = CircleShape,
-                                            color = semantic.warningContainer,
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Stop,
-                                                    contentDescription = stringResource(R.string.cd_stop_generating),
-                                                    tint = semantic.warning,
-                                                    modifier = Modifier.size(30.dp),
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.voice_stop_ai),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = semantic.warning,
-                                        )
-                                    }
-                                }
-                                VoiceSessionState.SPEAKING -> {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .size(72.dp)
-                                                .clip(CircleShape)
-                                                .clickable { viewModel.stopVoiceSpeaking() }
-                                                .testTag("voice_stop_speaking_button"),
-                                            shape = CircleShape,
-                                            color = semantic.errorContainer,
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Stop,
-                                                    contentDescription = stringResource(R.string.cd_stop_speaking),
-                                                    tint = semantic.error,
-                                                    modifier = Modifier.size(30.dp),
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = stringResource(R.string.voice_stop_speaking),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = semantic.error,
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    val isListeningNow = voiceState.sessionState == VoiceSessionState.LISTENING
-                                    val isEnabled = voiceState.sessionState != VoiceSessionState.UNAVAILABLE &&
-                                        voiceState.sessionState != VoiceSessionState.REQUESTING_PERMISSION &&
-                                        voiceState.sessionState != VoiceSessionState.RECOGNIZING
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Surface(
-                                            modifier = Modifier
-                                                .size(72.dp)
-                                                .clip(CircleShape)
-                                                .clickable(enabled = isEnabled) {
-                                                    if (prefs.hapticsEnabled) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                    viewModel.onVoiceMicOrBargeInTapped()
-                                                }
-                                                .testTag("voice_primary_mic_button"),
-                                            shape = CircleShape,
-                                            color = if (!isEnabled) {
-                                                MaterialTheme.colorScheme.surfaceContainerHigh
-                                            } else if (isListeningNow) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            },
-                                            tonalElevation = 6.dp,
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = if (isListeningNow) Icons.AutoMirrored.Rounded.Send else Icons.Rounded.Mic,
-                                                    contentDescription = if (isListeningNow) {
-                                                        stringResource(R.string.cd_finish_and_send_voice)
-                                                    } else {
-                                                        stringResource(R.string.cd_voice_mic)
-                                                    },
-                                                    tint = if (isEnabled) MaterialTheme.colorScheme.onPrimary else semantic.textTertiary,
-                                                    modifier = Modifier.size(30.dp),
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = when {
-                                                isListeningNow -> stringResource(R.string.voice_tap_to_send)
-                                                voiceState.sessionState == VoiceSessionState.PERMISSION_DENIED -> stringResource(R.string.voice_enable_mic)
-                                                voiceState.sessionState == VoiceSessionState.ERROR -> stringResource(R.string.action_retry)
-                                                else -> stringResource(R.string.voice_tap_to_speak)
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (isEnabled) MaterialTheme.colorScheme.primary else semantic.textTertiary,
-                                        )
-                                    }
-                                }
+                            voiceState.state == VoicePipelineState.PLAYING_API_AUDIO -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Pause,
+                                    label = "Pause",
+                                    contentDescription = "Pause audio playback",
+                                    sizeDp = 52,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    iconTint = MaterialTheme.colorScheme.onBackground,
+                                    testTag = "voice_pause_button",
+                                    onClick = { viewModel.toggleVoicePauseResume() },
+                                )
                             }
+                            voiceState.state == VoicePipelineState.PAUSED &&
+                                voiceState.pausedFromState == VoicePipelineState.PLAYING_API_AUDIO -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.PlayArrow,
+                                    label = "Resume",
+                                    contentDescription = "Resume audio playback",
+                                    sizeDp = 52,
+                                    containerColor = semantic.successContainer,
+                                    iconTint = semantic.success,
+                                    testTag = "voice_resume_button",
+                                    onClick = { viewModel.toggleVoicePauseResume() },
+                                )
+                            }
+                            else -> {
+                                DockCircleButton(
+                                    icon = Icons.Outlined.Keyboard,
+                                    label = stringResource(R.string.voice_type_instead),
+                                    contentDescription = stringResource(R.string.cd_type_instead),
+                                    sizeDp = 52,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    iconTint = MaterialTheme.colorScheme.onBackground,
+                                    testTag = "voice_type_instead_button",
+                                    onClick = { viewModel.switchVoiceToTypedChat() },
+                                )
+                            }
+                        }
 
-                            // Right slot: Barge-in Mic while speaking, OR Chat view button
-                            if (voiceState.sessionState == VoiceSessionState.SPEAKING) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                if (prefs.hapticsEnabled) {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                                viewModel.onVoiceMicOrBargeInTapped()
-                                            }
-                                            .testTag("voice_barge_in_button"),
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Mic,
-                                                contentDescription = stringResource(R.string.cd_barge_in_mic),
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                            )
+                        // Center primary action
+                        when (voiceState.state) {
+                            VoicePipelineState.RECORDING -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Stop,
+                                    label = "Stop & Send",
+                                    contentDescription = "Stop recording and transcribe",
+                                    sizeDp = 72,
+                                    containerColor = semantic.errorContainer,
+                                    iconTint = semantic.error,
+                                    iconSizeDp = 30,
+                                    testTag = "voice_primary_mic_button",
+                                    onClick = {
+                                        if (prefs.hapticsEnabled) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         }
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.voice_barge_in),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
-                            } else {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                viewModel.onVoiceScreenLeft()
-                                                onSwitchToTextChat()
-                                            }
-                                            .testTag("voice_open_chat_button"),
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.ChatBubbleOutline,
-                                                contentDescription = stringResource(R.string.voice_view_in_chat),
-                                                tint = MaterialTheme.colorScheme.onBackground,
-                                            )
+                                        viewModel.onVoiceMicTapped()
+                                    },
+                                )
+                            }
+                            VoicePipelineState.UPLOADING_AUDIO,
+                            VoicePipelineState.TRANSCRIBING,
+                            VoicePipelineState.AI_PROCESSING,
+                            VoicePipelineState.SYNTHESIZING_SPEECH,
+                            VoicePipelineState.BUFFERING_AUDIO,
+                            -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Stop,
+                                    label = "Stop All",
+                                    contentDescription = "Stop active voice request",
+                                    sizeDp = 72,
+                                    containerColor = semantic.warningContainer,
+                                    iconTint = semantic.warning,
+                                    iconSizeDp = 30,
+                                    testTag = "voice_stop_all_button",
+                                    onClick = { viewModel.stopAllVoice() },
+                                )
+                            }
+                            VoicePipelineState.PLAYING_API_AUDIO -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Stop,
+                                    label = "Stop",
+                                    contentDescription = "Stop audio playback",
+                                    sizeDp = 72,
+                                    containerColor = semantic.errorContainer,
+                                    iconTint = semantic.error,
+                                    iconSizeDp = 30,
+                                    testTag = "voice_stop_speaking_button",
+                                    onClick = { viewModel.stopAllVoice() },
+                                )
+                            }
+                            else -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Mic,
+                                    label = "Speak",
+                                    contentDescription = "Start recording audio",
+                                    sizeDp = 72,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    iconTint = MaterialTheme.colorScheme.onPrimary,
+                                    iconSizeDp = 30,
+                                    enabled = voiceState.state != VoicePipelineState.REQUESTING_MIC_PERMISSION,
+                                    testTag = "voice_primary_mic_button",
+                                    onClick = {
+                                        if (prefs.hapticsEnabled) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = stringResource(R.string.action_chat),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = semantic.textSecondary,
-                                    )
-                                }
+                                        viewModel.onVoiceMicTapped()
+                                    },
+                                )
+                            }
+                        }
+
+                        // Right action: Type / Barge-in / Settings
+                        when (voiceState.state) {
+                            VoicePipelineState.PLAYING_API_AUDIO -> {
+                                DockCircleButton(
+                                    icon = Icons.Rounded.Mic,
+                                    label = stringResource(R.string.voice_barge_in),
+                                    contentDescription = stringResource(R.string.cd_barge_in_mic),
+                                    sizeDp = 52,
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.primary,
+                                    testTag = "voice_barge_in_button",
+                                    onClick = { viewModel.onVoiceMicTapped() },
+                                )
+                            }
+                            else -> {
+                                DockCircleButton(
+                                    icon = Icons.Outlined.Tune,
+                                    label = "Settings",
+                                    contentDescription = stringResource(R.string.cd_voice_settings),
+                                    sizeDp = 52,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    iconTint = MaterialTheme.colorScheme.onBackground,
+                                    testTag = "voice_dock_settings_button",
+                                    onClick = onOpenVoiceSettings,
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    // First-use STT privacy disclosure dialog
+    if (voiceState.showSttPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::declineSttPrivacyAndDiscard,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Send audio to STT API?") },
+            text = {
+                Text(
+                    text = "Your microphone recording will be sent to the selected STT provider (${prefs.voice.stt.providerType.displayName} · ${prefs.voice.stt.modelId}). Temporary recordings are deleted after transcription.",
+                    color = semantic.textSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmSttPrivacyAndUpload,
+                    modifier = Modifier.testTag("stt_privacy_accept_button"),
+                ) {
+                    Text("Upload & Transcribe")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::declineSttPrivacyAndDiscard,
+                    modifier = Modifier.testTag("stt_privacy_decline_button"),
+                ) {
+                    Text("Discard Audio")
+                }
+            },
+        )
+    }
+
+    // First-use TTS privacy disclosure dialog
+    if (voiceState.showTtsPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = viewModel::declineTtsPrivacy,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = { Text("Send reply text to TTS API?") },
+            text = {
+                Text(
+                    text = "Assistant response text will be sent to the selected TTS provider (${prefs.voice.tts.providerType.displayName} · ${prefs.voice.tts.modelId}) to generate spoken API audio.",
+                    color = semantic.textSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmTtsPrivacyAndSpeak,
+                    modifier = Modifier.testTag("tts_privacy_accept_button"),
+                ) {
+                    Text("Generate Audio")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::declineTtsPrivacy,
+                    modifier = Modifier.testTag("tts_privacy_decline_button"),
+                ) {
+                    Text("Skip Audio")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RoleStatusPill(
+    role: String,
+    value: String,
+    isWarning: Boolean,
+    onClick: () -> Unit,
+) {
+    val semantic = VivaThemeDefaults.semantic
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isWarning) {
+            semantic.warningContainer.copy(alpha = 0.5f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isWarning) semantic.warning.copy(alpha = 0.4f) else semantic.borderSubtle,
+        ),
+        modifier = Modifier.minimumInteractiveComponentSize(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "$role:",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isWarning) semantic.warning else MaterialTheme.colorScheme.primary,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DockCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    contentDescription: String,
+    sizeDp: Int,
+    containerColor: androidx.compose.ui.graphics.Color,
+    iconTint: androidx.compose.ui.graphics.Color,
+    testTag: String,
+    iconSizeDp: Int = 22,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val semantic = VivaThemeDefaults.semantic
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(CircleShape)
+                .clickable(enabled = enabled, onClick = onClick)
+                .testTag(testTag),
+            shape = CircleShape,
+            color = if (enabled) containerColor else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = if (enabled) iconTint else semantic.textTertiary,
+                    modifier = Modifier.size(iconSizeDp.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = semantic.textSecondary,
+        )
     }
 }

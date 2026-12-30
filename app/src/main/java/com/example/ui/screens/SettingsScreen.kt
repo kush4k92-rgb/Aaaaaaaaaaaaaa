@@ -110,14 +110,16 @@ fun SettingsScreen(
                     )
                 }
                 item {
-                    val voiceModeLabel = if (prefs.voice.continuousModeEnabled) "Continuous" else "Push-to-talk"
-                    val speakLabel = if (prefs.voice.speakResponses) "TTS on" else "TTS muted"
+                    val sttName = prefs.voice.stt.providerType.displayName
+                    val ttsName = prefs.voice.tts.providerType.displayName
+                    val autoPlay = if (prefs.voice.behavior.autoPlayAssistantAudio) "Auto-play" else "Manual play"
                     SettingsNavCard(
                         icon = Icons.Outlined.Mic,
                         title = stringResource(R.string.settings_voice_title),
-                        subtitle = "${prefs.voice.language.displayName} · $voiceModeLabel · $speakLabel",
-                        badge = prefs.voice.language.shortBadge,
-                        badgePositive = prefs.voice.speakResponses,
+                        subtitle = "STT: $sttName · TTS: $ttsName · $autoPlay",
+                        badge = "API Voice",
+                        badgePositive = prefs.voice.stt.providerType.supportsAudioCapabilityByDefault &&
+                            prefs.voice.tts.providerType.supportsAudioCapabilityByDefault,
                         onClick = onOpenVoice,
                         testTag = "settings_nav_voice",
                     )

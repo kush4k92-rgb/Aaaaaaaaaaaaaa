@@ -10,7 +10,7 @@ data class SanitizedSpeechOutput(
 )
 
 /**
- * Prepares assistant Markdown replies for natural, safe Android TextToSpeech playback:
+ * Prepares assistant Markdown replies for natural, safe API Text-to-Speech synthesis:
  * - Never reads raw Markdown syntax, JSON payloads, or full URLs character by character.
  * - Replaces fenced code blocks with a brief summary and exposes extracted code for explicit "Read code".
  * - Splits long responses into bounded, strictly ordered chunks along sentence boundaries.
