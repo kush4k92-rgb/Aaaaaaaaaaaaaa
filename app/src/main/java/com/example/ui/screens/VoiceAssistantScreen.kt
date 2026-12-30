@@ -403,6 +403,23 @@ fun VoiceAssistantScreen(
                         )
                     }
 
+                    if (voiceState.state == VoicePipelineState.IDLE || voiceState.state == VoicePipelineState.STOPPED) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = { viewModel.onVoiceMicTapped() },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.testTag("voice_start_call_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Start Voice Call")
+                        }
+                    }
+
                     // Active Audio Badge ("API Voice · <provider> · <model> · <voice>")
                     voiceState.activeApiVoiceBadge?.let { badge ->
                         Spacer(modifier = Modifier.height(8.dp))
