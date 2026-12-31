@@ -120,6 +120,7 @@ class ProviderRepository(
             temperature = temperature,
             maxOutputTokens = maxTokens,
             allowLocalHttp = draft.allowLocalHttp,
+            supportsVisionInput = draft.supportsVisionInput,
             hasApiKey = hasStoredKey,
             // Saving/editing resets test status so stale success is never assumed valid
             lastTestStatus = SavedTestStatus.UNTESTED,
@@ -267,6 +268,7 @@ class ProviderRepository(
                     if (p.temperature != null) put("temperature", p.temperature)
                     if (p.maxOutputTokens != null) put("maxOutputTokens", p.maxOutputTokens)
                     put("allowLocalHttp", p.allowLocalHttp)
+                    if (p.supportsVisionInput != null) put("supportsVisionInput", p.supportsVisionInput)
                     put("lastTestStatus", p.lastTestStatus.name)
                     if (p.lastTestMessage != null) put("lastTestMessage", p.lastTestMessage)
                     if (p.lastTestedAt != null) put("lastTestedAt", p.lastTestedAt)
@@ -317,6 +319,9 @@ class ProviderRepository(
                                     obj.optInt("maxOutputTokens")
                                 } else null,
                                 allowLocalHttp = obj.optBoolean("allowLocalHttp", false),
+                                supportsVisionInput = if (obj.has("supportsVisionInput") && !obj.isNull("supportsVisionInput")) {
+                                    obj.optBoolean("supportsVisionInput")
+                                } else null,
                                 lastTestStatus = lastStatus,
                                 lastTestMessage = obj.optString("lastTestMessage").takeIf { it.isNotBlank() },
                                 lastTestedAt = if (obj.has("lastTestedAt") && !obj.isNull("lastTestedAt")) {

@@ -2,10 +2,13 @@ package com.example.domain.chat
 
 import com.example.data.local.entity.ConversationSummaryEntity
 import com.example.data.local.entity.MessageEntity
+import com.example.domain.files.DocumentChunkRetriever
+import com.example.domain.files.DraftAttachment
 import com.example.domain.model.MessageRole
 import com.example.domain.model.MessageState
 import com.example.domain.provider.ChatPromptMessage
 import com.example.domain.provider.ChatPromptRole
+import com.example.domain.provider.PromptImagePart
 
 data class BuiltContextPayload(
     val promptMessages: List<ChatPromptMessage>,
@@ -40,6 +43,8 @@ object ContextWindowBuilder {
         summary: ConversationSummaryEntity?,
         charBudget: Int = DEFAULT_CHAR_BUDGET,
         systemInstruction: String = DEFAULT_SYSTEM_INSTRUCTION,
+        targetAttachments: List<DraftAttachment> = emptyList(),
+        targetImages: List<PromptImagePart> = emptyList(),
     ): BuiltContextPayload {
         val eligible = orderedMessages
             .filter { it.orderIndex <= targetUserOrderIndex }
@@ -47,7 +52,7 @@ object ContextWindowBuilder {
                 val role = runCatching { MessageRole.valueOf(entity.role) }.getOrNull()
                 val state = MessageState.fromStored(entity.status)
                 when (role) {
-                    MessageRole.USER -> entity.content.isNotBlank()
+                    MessageRole.USER -> entity.content.isNotBlank() || !entity.attachmentName.isNullOrBlank()
                     MessageRole.ASSISTANT -> state == MessageState.COMPLETED && entity.content.isNotBlank()
                     else -> false
                 }
@@ -57,22 +62,53 @@ object ContextWindowBuilder {
             it.role == MessageRole.USER.name && it.orderIndex == targetUserOrderIndex
         }
 
-        val baseSystem = ChatPromptMessage(ChatPromptRole.SYSTEM, systemInstruction)
+        val effectiveSystemInstruction = if (targetAttachments.isNotEmpty() || targetImages.isNotEmpty()) {
+            "$systemInstruction\n\n${DocumentChunkRetriever.UNTRUSTED_ATTACHMENT_SYSTEM_GUARD}"
+        } else {
+            systemInstruction
+        }
+
+        val baseSystem = ChatPromptMessage(ChatPromptRole.SYSTEM, effectiveSystemInstruction)
         if (targetUserMsg == null) {
             return BuiltContextPayload(
                 promptMessages = listOf(baseSystem),
                 includedOrderIndices = emptyList(),
                 usedSummary = false,
-                estimatedTokens = estimateTokens(systemInstruction),
+                estimatedTokens = estimateTokens(effectiveSystemInstruction),
             )
+        }
+
+        // Build attachment prompt blocks within a generous share of the budget
+        val attachmentBlocks = if (targetAttachments.isNotEmpty()) {
+            val perFileCharBudget = maxOf(2_000, (charBudget * 2 / 3) / targetAttachments.size)
+            targetAttachments.joinToString("\n\n") { att ->
+                DocumentChunkRetriever.buildPromptAttachmentBlock(
+                    attachment = att,
+                    userQuery = targetUserMsg.content,
+                    charBudgetForFile = perFileCharBudget,
+                )
+            }
+        } else {
+            ""
+        }
+
+        val userPromptText = buildString {
+            if (targetUserMsg.content.isNotBlank()) {
+                append(targetUserMsg.content)
+            } else if (targetAttachments.isNotEmpty() || targetImages.isNotEmpty()) {
+                append("Please inspect and analyze the attached file(s).")
+            }
+            if (attachmentBlocks.isNotBlank()) {
+                append("\n\n")
+                append(attachmentBlocks)
+            }
         }
 
         val priorHistory = eligible.filter { it.orderIndex < targetUserMsg.orderIndex }
 
-        var remainingBudget = (charBudget - systemInstruction.length - targetUserMsg.content.length)
+        var remainingBudget = (charBudget - effectiveSystemInstruction.length - minOf(userPromptText.length, charBudget / 2))
             .coerceAtLeast(0)
 
-        // Reserve space for summary if available and relevant (covers older messages)
         val trimmedSummaryText = summary?.summaryText
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -88,34 +124,27 @@ object ContextWindowBuilder {
                 selectedReversed.add(msg)
                 remainingBudget -= cost
             } else {
-                // Prior message alone exceeds remaining budget; stop so we never cut mid-message awkwardly
                 break
             }
         }
 
         val recentSlice = selectedReversed.reversed().toMutableList()
 
-        // Ensure role sequence validity: never begin recent history with an orphan ASSISTANT message
-        // unless there's no preceding USER turn in the slice.
         while (recentSlice.isNotEmpty() && recentSlice.first().role == MessageRole.ASSISTANT.name) {
             recentSlice.removeAt(0)
         }
 
-        // Collapse consecutive same-role messages if any failed turn left two USER messages adjacent
         val normalizedHistory = mutableListOf<MessageEntity>()
         for (msg in recentSlice) {
             val last = normalizedHistory.lastOrNull()
             if (last != null && last.role == msg.role && msg.role == MessageRole.USER.name) {
-                // Keep the newer user message in place of an unanswered earlier user turn
                 normalizedHistory[normalizedHistory.lastIndex] = msg
             } else if (last != null && last.role == msg.role) {
-                // Skip duplicate consecutive assistant turn
                 continue
             } else {
                 normalizedHistory.add(msg)
             }
         }
-        // Also ensure normalizedHistory does not end with USER immediately before targetUserMsg
         if (normalizedHistory.lastOrNull()?.role == MessageRole.USER.name) {
             normalizedHistory.removeAt(normalizedHistory.lastIndex)
         }
@@ -137,16 +166,29 @@ object ContextWindowBuilder {
         }
         for (m in normalizedHistory) {
             val role = if (m.role == MessageRole.USER.name) ChatPromptRole.USER else ChatPromptRole.ASSISTANT
-            prompt.add(ChatPromptMessage(role, m.content))
+            val textWithNote = if (role == ChatPromptRole.USER && !m.attachmentName.isNullOrBlank()) {
+                val base = m.content.ifBlank { "(Attached files)" }
+                "$base\n[Previously attached: ${m.attachmentName}]"
+            } else {
+                m.content
+            }
+            prompt.add(ChatPromptMessage(role, textWithNote))
         }
-        prompt.add(ChatPromptMessage(ChatPromptRole.USER, targetUserMsg.content))
+        prompt.add(
+            ChatPromptMessage(
+                role = ChatPromptRole.USER,
+                content = userPromptText,
+                images = targetImages,
+            ),
+        )
 
         val totalChars = prompt.sumOf { it.content.length }
+        val imageTokenEstimate = targetImages.size * 258
         return BuiltContextPayload(
             promptMessages = prompt,
             includedOrderIndices = normalizedHistory.map { it.orderIndex } + targetUserMsg.orderIndex,
             usedSummary = shouldAttachSummary,
-            estimatedTokens = estimateTokens("x".repeat(totalChars)),
+            estimatedTokens = estimateTokens("x".repeat(totalChars)) + imageTokenEstimate,
         )
     }
 }

@@ -1,6 +1,9 @@
 package com.example.core
 
 import android.content.Context
+import com.example.data.files.AndroidFileProcessor
+import com.example.data.files.MlKitOcrEngine
+import com.example.data.files.PdfBoxTextExtractor
 import com.example.data.local.VivaDatabase
 import com.example.data.provider.AndroidNetworkAvailabilityChecker
 import com.example.data.provider.NetworkAvailabilityChecker
@@ -28,6 +31,7 @@ import com.example.data.voice.OpenRouterTtsAdapter
 import com.example.data.voice.VoiceAdapterRegistry
 import com.example.data.voice.VoiceApiAudioPlayer
 import com.example.data.voice.VoiceAudioRecorder
+import com.example.domain.files.FileProcessor
 import okhttp3.OkHttpClient
 
 class AppContainer(context: Context) {
@@ -42,6 +46,7 @@ class AppContainer(context: Context) {
             messageDao = database.messageDao(),
             messageVersionDao = database.messageVersionDao(),
             summaryDao = database.conversationSummaryDao(),
+            attachmentDao = database.attachmentDao(),
         )
     }
 
@@ -115,5 +120,16 @@ class AppContainer(context: Context) {
 
     val audioFocusController: AudioFocusController by lazy {
         AndroidAudioFocusController(appContext)
+    }
+
+    // Phase 5: File processing, PDF extraction, EXIF-safe image downsampling & ML Kit OCR
+    val ocrEngine by lazy { MlKitOcrEngine(appContext) }
+    val pdfTextExtractor by lazy { PdfBoxTextExtractor(appContext) }
+    val fileProcessor: FileProcessor by lazy {
+        AndroidFileProcessor(
+            context = appContext,
+            ocrEngine = ocrEngine,
+            pdfTextExtractor = pdfTextExtractor,
+        )
     }
 }

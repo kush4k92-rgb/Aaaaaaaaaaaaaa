@@ -21,6 +21,10 @@
     <string name="cd_export_chat">Export chat as Markdown</string>
     <string name="cd_chat_options">Conversation actions</string>
     <string name="cd_remove_attachment">Remove attached file</string>
+    <string name="cd_cancel_attachment">Cancel file processing</string>
+    <string name="cd_retry_attachment">Retry file processing</string>
+    <string name="cd_preview_attachment">Preview attachment</string>
+    <string name="cd_open_attached_file">Open attached file</string>
     <string name="cd_rename_chat">Rename chat</string>
     <string name="cd_delete_chat">Delete chat</string>
     <string name="cd_clear_search">Clear search</string>
@@ -32,7 +36,7 @@
     <string name="cd_barge_in_mic">Interrupt speech and start listening</string>
 
     <string name="home_greeting">How can I help?</string>
-    <string name="home_subtitle">Phase 4 · Chat, voice &amp; persistent memory</string>
+    <string name="home_subtitle">Phase 5 · Chat, voice, files &amp; persistent memory</string>
     <string name="voice_listening">Listening…</string>
     <string name="voice_speaking">Speaking…</string>
     <string name="voice_processing">Processing speech…</string>
@@ -116,10 +120,15 @@
     <string name="settings_section_system">System &amp; Safety</string>
     <string name="settings_section_prefs">Preferences</string>
 
+    <string name="attachments_clear_all">Clear all</string>
+    <string name="action_files_sublabel">PDF · Img · Doc</string>
+
     <string name="settings_provider_title">AI Providers</string>
     <string name="settings_provider_subtitle">OpenAI-compatible adapters · Encrypted via Keystore</string>
     <string name="settings_voice_title">Voice &amp; Audio</string>
     <string name="settings_voice_subtitle">API STT &amp; TTS providers, models, voices &amp; behavior</string>
+    <string name="settings_files_title">Files &amp; Vision</string>
+    <string name="settings_files_subtitle">Attachment limits, OCR fallback &amp; separate Vision provider</string>
     <string name="settings_permissions_title">Permissions</string>
     <string name="settings_permissions_subtitle">Live device permission status &amp; controls</string>
     <string name="settings_controller_title">Controller &amp; Logs</string>
@@ -127,7 +136,7 @@
     <string name="settings_skills_title">Skills</string>
     <string name="settings_skills_subtitle">Versioned skill package registry · Phase 10</string>
     <string name="settings_about_title">About viva</string>
-    <string name="settings_about_subtitle">v0.4.0 (revised) · API STT &amp; TTS Voice</string>
+    <string name="settings_about_subtitle">v0.5.0 · File attachments, PDF/OCR &amp; vision routing</string>
 
     <string name="pref_reduced_motion">Reduced motion</string>
     <string name="pref_reduced_motion_desc">Minimize orb rings and transition animations</string>

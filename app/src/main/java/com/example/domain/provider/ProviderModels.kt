@@ -83,6 +83,7 @@ data class ProviderConfig(
     val temperature: Double? = null,
     val maxOutputTokens: Int? = null,
     val allowLocalHttp: Boolean = false,
+    val supportsVisionInput: Boolean? = null,
     val hasApiKey: Boolean = false,
     val lastTestStatus: SavedTestStatus = SavedTestStatus.UNTESTED,
     val lastTestMessage: String? = null,
@@ -165,6 +166,7 @@ data class ProviderDraft(
     val clearStoredKey: Boolean = false,
     val showApiKey: Boolean = false,
     val allowLocalHttp: Boolean = false,
+    val supportsVisionInput: Boolean? = null,
     val timeoutInput: String = ProviderConfig.DEFAULT_TIMEOUT_SECONDS.toString(),
     val temperatureInput: String = "",
     val maxTokensInput: String = "",
@@ -182,9 +184,15 @@ enum class ChatPromptRole(val wireValue: String) {
     ASSISTANT("assistant"),
 }
 
+data class PromptImagePart(
+    val dataUri: String,
+    val detail: String = "auto",
+)
+
 data class ChatPromptMessage(
     val role: ChatPromptRole,
     val content: String,
+    val images: List<PromptImagePart> = emptyList(),
 )
 
 data class ChatCompletionRequest(

@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -101,13 +104,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.entity.AttachmentEntity
 import com.example.data.local.entity.ConversationSummaryEntity
 import com.example.data.local.entity.MessageEntity
+import com.example.domain.files.AttachmentLimits
+import com.example.domain.files.AttachmentRoutePlan
+import com.example.domain.files.AttachmentState
+import com.example.domain.files.DraftAttachment
+import com.example.domain.files.SupportedFileType
 import com.example.domain.model.AuditLevel
 import com.example.domain.model.MessageRole
 import com.example.domain.model.MessageState
 import com.example.domain.model.OrbVisualState
+import com.example.domain.model.formatFileSize
 import com.example.ui.components.AssistantOrbSection
+import com.example.ui.components.AttachmentPreviewDialog
+import com.example.ui.components.ComposerAttachmentTray
+import com.example.ui.components.FilePickerSourceDialog
+import com.example.ui.components.FilePrivacyDisclosureDialog
+import com.example.ui.components.MessageAttachmentSection
+import com.example.ui.components.PdfPageRangeDialog
 import com.example.ui.components.SafeMarkdownText
 import com.example.ui.components.VivaDrawerContent
 import com.example.ui.theme.VivaThemeDefaults
@@ -118,6 +134,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 @Composable
 fun HomeScreen(
@@ -135,11 +152,16 @@ fun HomeScreen(
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
     val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
+    val activeAttachmentsByMessageId by viewModel.activeAttachmentsByMessageId.collectAsStateWithLifecycle()
     val activeSummary by viewModel.activeSummary.collectAsStateWithLifecycle()
     val activeProvider by providerViewModel.activeProvider.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val composerOpen by viewModel.composerOpen.collectAsStateWithLifecycle()
     val composerText by viewModel.composerText.collectAsStateWithLifecycle()
+    val draftAttachments by viewModel.draftAttachments.collectAsStateWithLifecycle()
+    val attachmentRoutesById by viewModel.attachmentRoutesById.collectAsStateWithLifecycle()
+    val pendingFilePrivacyPrompt by viewModel.pendingFilePrivacyPrompt.collectAsStateWithLifecycle()
+    val fileNoticeMessage by viewModel.fileNoticeMessage.collectAsStateWithLifecycle()
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
     val voiceUiState by viewModel.voiceUiState.collectAsStateWithLifecycle()
     val showMissingProviderPrompt by viewModel.showMissingProviderPrompt.collectAsStateWithLifecycle()
@@ -149,7 +171,25 @@ fun HomeScreen(
 
     val semantic = VivaThemeDefaults.semantic
     var pendingExportConversationId by remember { mutableStateOf<String?>(null) }
-    var showPhase5FileDialog by remember { mutableStateOf(false) }
+    var showFilePickerDialog by remember { mutableStateOf(false) }
+    var previewPayload by remember { mutableStateOf<AttachmentPreviewPayload?>(null) }
+    var pdfRangeTarget by remember { mutableStateOf<DraftAttachment?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(AttachmentLimits.DEFAULT_MAX_ATTACHMENTS),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onFilesPicked(uris)
+        }
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.onFilesPicked(uris)
+        }
+    }
 
     fun openVoiceMode() {
         if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -282,7 +322,7 @@ fun HomeScreen(
                             .fillMaxWidth(),
                     ) {
                         val centerStageMode = when {
-                            !composerOpen && activeMessages.isEmpty() -> CenterStageMode.ORB_IDLE
+                            !composerOpen && activeMessages.isEmpty() && draftAttachments.isEmpty() -> CenterStageMode.ORB_IDLE
                             activeMessages.isEmpty() -> CenterStageMode.EMPTY_CHAT
                             else -> CenterStageMode.TIMELINE
                         }
@@ -341,8 +381,13 @@ fun HomeScreen(
                                                     .getOrDefault(MessageRole.USER)
 
                                                 if (role == MessageRole.USER) {
+                                                    val msgAttachments = activeAttachmentsByMessageId[message.id].orEmpty()
                                                     UserMessageBubble(
                                                         message = message,
+                                                        attachments = msgAttachments,
+                                                        onPreviewAttachment = { entity ->
+                                                            previewPayload = entityToPreviewPayload(entity)
+                                                        },
                                                         onCopy = { copyToClipboard(context, message.content) },
                                                     )
                                                 } else {
@@ -416,9 +461,9 @@ fun HomeScreen(
                         }
                     }
 
-                    // Bottom area: either 3 core actions OR active message composer
+                    // Bottom area: either 3 core actions OR active message composer + attachment tray
                     AnimatedContent(
-                        targetState = composerOpen || activeMessages.isNotEmpty(),
+                        targetState = composerOpen || activeMessages.isNotEmpty() || draftAttachments.isNotEmpty(),
                         transitionSpec = { fadeIn() togetherWith fadeOut() },
                         label = "bottom_bar_transition",
                     ) { isComposing ->
@@ -431,31 +476,98 @@ fun HomeScreen(
                                 },
                                 onFileClick = {
                                     if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showPhase5FileDialog = true
+                                    showFilePickerDialog = true
                                 },
                                 onVoiceClick = ::openVoiceMode,
                             )
                         } else {
-                            ComposerBar(
-                                text = composerText,
-                                onTextChange = viewModel::updateComposerText,
-                                isGenerating = isGenerating,
-                                isListening = orbState == OrbVisualState.LISTENING,
-                                canCollapseToOrb = activeConversationId == null && activeMessages.isEmpty(),
-                                onAttachClick = { showPhase5FileDialog = true },
-                                onVoiceClick = ::openVoiceMode,
-                                onSendClick = {
-                                    if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.submitCurrentMessage()
-                                },
-                                onStopClick = {
-                                    if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.stopGenerating()
-                                },
-                                onCollapseToOrb = {
-                                    viewModel.returnToIdleHome()
-                                },
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                fileNoticeMessage?.let { notice ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = semantic.warningContainer,
+                                        border = BorderStroke(1.dp, semantic.warning.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                                            .testTag("file_notice_banner"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = semantic.warning,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = notice,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = semantic.warning,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                onClick = viewModel::clearFileNotice,
+                                                modifier = Modifier.testTag("dismiss_file_notice_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = stringResource(R.string.dialog_cancel),
+                                                    tint = semantic.warning,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ComposerAttachmentTray(
+                                    attachments = draftAttachments,
+                                    routesById = attachmentRoutesById,
+                                    limits = prefs.files.limits,
+                                    onPreview = { att ->
+                                        previewPayload = draftToPreviewPayload(att)
+                                    },
+                                    onRetry = viewModel::retryAttachmentProcessing,
+                                    onCancel = viewModel::cancelAttachmentProcessing,
+                                    onRemove = viewModel::removeDraftAttachment,
+                                    onClearAll = viewModel::clearDraftAttachments,
+                                    onChangePdfRange = { att -> pdfRangeTarget = att },
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+
+                                ComposerBar(
+                                    text = composerText,
+                                    onTextChange = viewModel::updateComposerText,
+                                    attachmentsCount = draftAttachments.size,
+                                    isAttachmentBusy = draftAttachments.any {
+                                        it.state == AttachmentState.SELECTED ||
+                                            it.state == AttachmentState.READING ||
+                                            it.state == AttachmentState.PROCESSING
+                                    },
+                                    isGenerating = isGenerating,
+                                    isListening = orbState == OrbVisualState.LISTENING,
+                                    canCollapseToOrb = activeConversationId == null &&
+                                        activeMessages.isEmpty() &&
+                                        draftAttachments.isEmpty(),
+                                    onAttachClick = { showFilePickerDialog = true },
+                                    onVoiceClick = ::openVoiceMode,
+                                    onSendClick = {
+                                        if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.submitCurrentMessage()
+                                    },
+                                    onStopClick = {
+                                        if (prefs.hapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.stopGenerating()
+                                    },
+                                    onCollapseToOrb = {
+                                        viewModel.returnToIdleHome()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -496,25 +608,63 @@ fun HomeScreen(
         )
     }
 
-    if (showPhase5FileDialog) {
-        AlertDialog(
-            onDismissRequest = { showPhase5FileDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            title = { Text(stringResource(R.string.phase5_file_dialog_title)) },
-            text = {
-                Text(
-                    text = stringResource(R.string.phase5_file_dialog_body),
-                    color = semantic.textSecondary,
+    if (showFilePickerDialog) {
+        FilePickerSourceDialog(
+            onPickPhotos = {
+                showFilePickerDialog = false
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                 )
             },
-            confirmButton = {
-                TextButton(
-                    onClick = { showPhase5FileDialog = false },
-                    modifier = Modifier.testTag("phase5_file_ok_button"),
-                ) {
-                    Text("OK")
-                }
+            onPickDocuments = {
+                showFilePickerDialog = false
+                documentPickerLauncher.launch(
+                    arrayOf(
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                        "application/pdf",
+                        "text/plain",
+                        "text/markdown",
+                        "text/csv",
+                        "text/comma-separated-values",
+                        "application/csv",
+                        "application/json",
+                    ),
+                )
             },
+            onDismiss = { showFilePickerDialog = false },
+        )
+    }
+
+    previewPayload?.let { payload ->
+        AttachmentPreviewDialog(
+            title = payload.title,
+            subtitle = payload.subtitle,
+            provenanceLabel = payload.provenance,
+            imagePath = payload.imagePath,
+            extractedText = payload.extractedText,
+            warnings = payload.warnings,
+            onDismiss = { previewPayload = null },
+        )
+    }
+
+    pdfRangeTarget?.let { targetAtt ->
+        PdfPageRangeDialog(
+            attachment = targetAtt,
+            maxPagesPerTurn = prefs.files.limits.maxPdfPagesToProcess,
+            onConfirmRange = { start, end ->
+                viewModel.updatePdfPageRange(targetAtt.id, start, end)
+            },
+            onDismiss = { pdfRangeTarget = null },
+        )
+    }
+
+    pendingFilePrivacyPrompt?.let { prompt ->
+        FilePrivacyDisclosureDialog(
+            prompt = prompt,
+            onAllowAndSend = viewModel::acceptFilePrivacyAndSend,
+            onCancel = viewModel::dismissFilePrivacyPrompt,
         )
     }
 
@@ -832,10 +982,10 @@ private fun IdleCoreActionsBar(
         CoreActionOrbButton(
             icon = Icons.Outlined.AttachFile,
             label = stringResource(R.string.action_file),
-            sublabel = stringResource(R.string.available_phase_5_short),
-            contentDescription = stringResource(R.string.cd_attach_file_phase5),
+            sublabel = stringResource(R.string.action_files_sublabel),
+            contentDescription = stringResource(R.string.cd_attach_file),
             emphasized = false,
-            muted = true,
+            muted = false,
             onClick = onFileClick,
             testTag = "core_action_file",
         )
@@ -911,6 +1061,8 @@ private fun CoreActionOrbButton(
 private fun ComposerBar(
     text: String,
     onTextChange: (String) -> Unit,
+    attachmentsCount: Int,
+    isAttachmentBusy: Boolean,
     isGenerating: Boolean,
     isListening: Boolean,
     canCollapseToOrb: Boolean,
@@ -938,15 +1090,15 @@ private fun ComposerBar(
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                // Disabled/deferred file upload clearly marked Available in Phase 5
                 IconButton(
                     onClick = onAttachClick,
+                    enabled = !isGenerating,
                     modifier = Modifier.testTag("composer_attach_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AttachFile,
-                        contentDescription = stringResource(R.string.cd_attach_file_phase5),
-                        tint = semantic.textTertiary.copy(alpha = 0.65f),
+                        contentDescription = stringResource(R.string.cd_attach_file),
+                        tint = if (attachmentsCount > 0) MaterialTheme.colorScheme.primary else semantic.textSecondary,
                     )
                 }
 
@@ -984,7 +1136,7 @@ private fun ComposerBar(
                     )
                 }
 
-                val hasText = text.trim().isNotEmpty()
+                val hasContentToSend = (text.trim().isNotEmpty() || attachmentsCount > 0) && !isAttachmentBusy
                 when {
                     isGenerating -> {
                         IconButton(
@@ -1002,7 +1154,7 @@ private fun ComposerBar(
                             )
                         }
                     }
-                    hasText -> {
+                    hasContentToSend -> {
                         IconButton(
                             onClick = onSendClick,
                             modifier = Modifier
@@ -1060,6 +1212,8 @@ private fun ComposerBar(
 @Composable
 private fun UserMessageBubble(
     message: MessageEntity,
+    attachments: List<AttachmentEntity>,
+    onPreviewAttachment: (AttachmentEntity) -> Unit,
     onCopy: () -> Unit,
 ) {
     val semantic = VivaThemeDefaults.semantic
@@ -1071,17 +1225,45 @@ private fun UserMessageBubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.widthIn(max = 320.dp),
-        ) {
-            Text(
-                text = message.content,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        if (attachments.isNotEmpty()) {
+            MessageAttachmentSection(
+                attachments = attachments,
+                onPreviewEntity = onPreviewAttachment,
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .padding(bottom = if (message.content.isNotBlank()) 6.dp else 0.dp),
             )
+        } else if (!message.attachmentName.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, semantic.borderSubtle),
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .padding(bottom = if (message.content.isNotBlank()) 6.dp else 0.dp),
+            ) {
+                Text(
+                    text = message.attachmentName!!,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        if (message.content.isNotBlank()) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.widthIn(max = 320.dp),
+            ) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
         }
 
         Row(
@@ -1383,6 +1565,71 @@ private fun AssistantMessageCard(
             }
         }
     }
+}
+
+private data class AttachmentPreviewPayload(
+    val title: String,
+    val subtitle: String,
+    val provenance: String,
+    val imagePath: String?,
+    val extractedText: String?,
+    val warnings: List<String>,
+)
+
+private fun draftToPreviewPayload(att: DraftAttachment): AttachmentPreviewPayload {
+    val subtitle = buildString {
+        append(att.formattedSize)
+        append(" · ")
+        append(att.detectedType.displayName)
+        if (att.imageWidth != null && att.imageHeight != null) {
+            append(" · ${att.imageWidth}×${att.imageHeight}")
+        }
+        if (att.totalPages > 0) {
+            append(" · ${att.pagesProcessed}/${att.totalPages} pages")
+        }
+    }
+    val provenance = when {
+        att.ocrUsed -> "Provenance: On-device OCR text (${att.extractionMethod.label})"
+        att.detectedType.isImage -> "Provenance: EXIF-safe image preview"
+        else -> "Provenance: Exact local extraction (${att.extractionMethod.label})"
+    }
+    return AttachmentPreviewPayload(
+        title = att.displayName,
+        subtitle = subtitle,
+        provenance = provenance,
+        imagePath = att.workingCopyPath ?: att.previewPath,
+        extractedText = att.extractedText,
+        warnings = (att.warnings + att.ocrWarnings).distinct(),
+    )
+}
+
+private fun entityToPreviewPayload(entity: AttachmentEntity): AttachmentPreviewPayload {
+    val fileType = SupportedFileType.fromId(entity.fileTypeId)
+    val subtitle = buildString {
+        append(formatFileSize(entity.sizeBytes))
+        append(" · ")
+        append(fileType?.displayName ?: entity.mimeType)
+        if (entity.totalPages > 0) {
+            append(" · ${entity.pagesProcessed}/${entity.totalPages} pages")
+        }
+    }
+    val provenance = when {
+        entity.ocrUsed -> "Provenance: On-device OCR text"
+        fileType?.isImage == true -> "Provenance: Visual image thumbnail"
+        else -> "Provenance: Exact local extraction"
+    }
+    val warnings = runCatching {
+        val arr = JSONArray(entity.warningsJson ?: "[]")
+        List(arr.length()) { i -> arr.optString(i) }.filter { it.isNotBlank() }
+    }.getOrDefault(emptyList())
+    return AttachmentPreviewPayload(
+        title = entity.displayName,
+        subtitle = subtitle,
+        provenance = provenance,
+        imagePath = entity.thumbnailPath,
+        extractedText = entity.retainedContent,
+        warnings = warnings,
+    )
 }
 
 private fun copyToClipboard(context: Context, text: String) {

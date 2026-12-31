@@ -6,11 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.data.local.dao.AttachmentDao
 import com.example.data.local.dao.AuditLogDao
 import com.example.data.local.dao.ConversationDao
 import com.example.data.local.dao.ConversationSummaryDao
 import com.example.data.local.dao.MessageDao
 import com.example.data.local.dao.MessageVersionDao
+import com.example.data.local.entity.AttachmentEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.ConversationEntity
 import com.example.data.local.entity.ConversationSummaryEntity
@@ -23,9 +25,10 @@ import com.example.data.local.entity.MessageVersionEntity
         MessageEntity::class,
         MessageVersionEntity::class,
         ConversationSummaryEntity::class,
+        AttachmentEntity::class,
         AuditLogEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class VivaDatabase : RoomDatabase() {
@@ -33,6 +36,7 @@ abstract class VivaDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun messageVersionDao(): MessageVersionDao
     abstract fun conversationSummaryDao(): ConversationSummaryDao
+    abstract fun attachmentDao(): AttachmentDao
     abstract fun auditLogDao(): AuditLogDao
 
     companion object {
@@ -40,8 +44,6 @@ abstract class VivaDatabase : RoomDatabase() {
 
         /**
          * Non-destructive migration from Phase 1/2 schema (v1) to Phase 3 schema (v2).
-         * Preserves existing conversations, messages, and audit logs while adding
-         * deterministic ordering, message state columns, response versions, and summaries.
          */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -63,7 +65,6 @@ abstract class VivaDatabase : RoomDatabase() {
                     "CREATE INDEX IF NOT EXISTS index_messages_conversation_id_order_index ON messages(conversation_id, order_index)",
                 )
 
-                // Backfill deterministic order_index for v1 messages based on created_at
                 db.execSQL(
                     """
                     UPDATE messages
@@ -76,12 +77,10 @@ abstract class VivaDatabase : RoomDatabase() {
                     """.trimIndent(),
                 )
 
-                // Normalize legacy Phase 1 status flags to COMPLETED
                 db.execSQL(
                     "UPDATE messages SET status = 'COMPLETED' WHERE status IN ('SAVED_LOCAL', 'SAVED_LOCAL_NO_PROVIDER')",
                 )
 
-                // Backfill latest_message_preview for existing conversations
                 db.execSQL(
                     """
                     UPDATE conversations
@@ -131,13 +130,61 @@ abstract class VivaDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from Phase 3/4 schema (v2) to Phase 5 schema (v3).
+         * Adds persistent message_attachments metadata and bounded text references.
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS message_attachments (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        message_id TEXT NOT NULL,
+                        conversation_id TEXT NOT NULL,
+                        uri_string TEXT NOT NULL,
+                        display_name TEXT NOT NULL,
+                        mime_type TEXT NOT NULL,
+                        extension TEXT NOT NULL,
+                        file_type_id TEXT NOT NULL,
+                        size_bytes INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        extraction_method TEXT NOT NULL,
+                        analysis_route TEXT NOT NULL,
+                        ocr_used INTEGER NOT NULL DEFAULT 0,
+                        pages_processed INTEGER NOT NULL DEFAULT 0,
+                        total_pages INTEGER NOT NULL DEFAULT 0,
+                        selected_range TEXT,
+                        bytes_processed INTEGER NOT NULL DEFAULT 0,
+                        extracted_chars INTEGER NOT NULL DEFAULT 0,
+                        estimated_tokens INTEGER NOT NULL DEFAULT 0,
+                        is_truncated INTEGER NOT NULL DEFAULT 0,
+                        truncation_note TEXT,
+                        scanned_pdf_detected INTEGER NOT NULL DEFAULT 0,
+                        warnings_json TEXT,
+                        retained_content TEXT,
+                        thumbnail_path TEXT,
+                        provider_used TEXT,
+                        model_used TEXT,
+                        error_message TEXT,
+                        created_at INTEGER NOT NULL,
+                        FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE,
+                        FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_message_attachments_message_id ON message_attachments(message_id)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_message_attachments_conversation_id ON message_attachments(conversation_id)")
+            }
+        }
+
         fun create(context: Context): VivaDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 VivaDatabase::class.java,
                 DB_NAME,
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
         }
     }

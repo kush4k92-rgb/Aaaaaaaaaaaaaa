@@ -14,6 +14,7 @@ import com.example.domain.model.VivaRoutes
 import com.example.ui.screens.AboutVivaScreen
 import com.example.ui.screens.AiProvidersScreen
 import com.example.ui.screens.ControllerLogsScreen
+import com.example.ui.screens.FileSettingsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PermissionsHubScreen
 import com.example.ui.screens.SettingsScreen
@@ -92,6 +93,7 @@ fun VivaNavGraph(
                 onBack = { navController.popBackStack() },
                 onOpenProvider = { navController.navigate(VivaRoutes.SETTINGS_PROVIDER) },
                 onOpenVoice = { navController.navigate(VivaRoutes.SETTINGS_VOICE) },
+                onOpenFiles = { navController.navigate(VivaRoutes.SETTINGS_FILES) },
                 onOpenPermissions = { navController.navigate(VivaRoutes.SETTINGS_PERMISSIONS) },
                 onOpenController = { navController.navigate(VivaRoutes.SETTINGS_CONTROLLER) },
                 onOpenSkills = { navController.navigate(VivaRoutes.SETTINGS_SKILLS) },
@@ -108,6 +110,13 @@ fun VivaNavGraph(
 
         composable(VivaRoutes.SETTINGS_VOICE) {
             VoiceSettingsScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(VivaRoutes.SETTINGS_FILES) {
+            FileSettingsScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() },
             )

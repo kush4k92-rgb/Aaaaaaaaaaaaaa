@@ -14,6 +14,9 @@ object LogRedactor {
         Regex("""\bAIza[0-9A-Za-z_\-]{20,}\b""") to "[REDACTED_API_KEY]",
         // Key-value secrets in headers/query/json
         Regex("""(?i)((?:api[_-]?key|password|passwd|secret|access[_-]?token|refresh[_-]?token|otp|pin)\s*["']?\s*[:=]\s*["']?)[^\s"',;}]+""") to "$1[REDACTED]",
+        // Base64 image payloads and file data URLs (never persist or export image blobs in logs)
+        Regex("""data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]{16,}""") to "[REDACTED_IMAGE_BASE64]",
+        Regex("""(?i)("url"\s*:\s*"data:[^"]+")""") to "\"url\":\"[REDACTED_DATA_URI]\"",
     )
 
     fun redact(raw: String): String {

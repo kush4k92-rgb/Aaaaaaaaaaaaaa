@@ -93,10 +93,12 @@ class ProviderViewModel(
             clearStoredKey = false,
             showApiKey = false,
             allowLocalHttp = config.allowLocalHttp,
+            supportsVisionInput = config.supportsVisionInput,
             timeoutInput = config.timeoutSeconds.toString(),
             temperatureInput = config.temperature?.toString().orEmpty(),
             maxTokensInput = config.maxOutputTokens?.toString().orEmpty(),
             advancedExpanded = config.temperature != null || config.maxOutputTokens != null ||
+                config.supportsVisionInput != null ||
                 config.timeoutSeconds != ProviderConfig.DEFAULT_TIMEOUT_SECONDS,
         )
         originalDraftSnapshot = initial
@@ -230,6 +232,10 @@ class ProviderViewModel(
 
     fun updateAllowLocalHttp(allowed: Boolean) {
         updateDraft(_uiState.value.draft.copy(allowLocalHttp = allowed), resetTest = true)
+    }
+
+    fun updateSupportsVisionInput(supportsVisionInput: Boolean?) {
+        updateDraft(_uiState.value.draft.copy(supportsVisionInput = supportsVisionInput), resetTest = false)
     }
 
     fun updateTimeout(timeout: String) {
@@ -494,6 +500,7 @@ class ProviderViewModel(
             draft.keyModified ||
             draft.clearStoredKey ||
             draft.allowLocalHttp != base.allowLocalHttp ||
+            draft.supportsVisionInput != base.supportsVisionInput ||
             draft.timeoutInput != base.timeoutInput ||
             draft.temperatureInput != base.temperatureInput ||
             draft.maxTokensInput != base.maxTokensInput

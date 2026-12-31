@@ -256,7 +256,7 @@ fun ControllerLogsScreen(
                                     val exportText = viewModel.formatLogsForExport()
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.4.0-revised redacted logs")
+                                        putExtra(Intent.EXTRA_SUBJECT, "viva v0.5.0 redacted logs")
                                         putExtra(Intent.EXTRA_TEXT, exportText)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Export redacted logs"))
@@ -362,16 +362,16 @@ fun AboutVivaScreen(onBack: () -> Unit) {
                         statusText = "v${BuildConfig.VERSION_NAME}",
                         statusColor = MaterialTheme.colorScheme.primary,
                         statusContainer = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 4 of 12 (Revised — API-Based STT & TTS Voice)\nAndroid SDK target: 37 (minSdk 24)",
+                        detail = "Package: ${BuildConfig.APPLICATION_ID}\nBuild type: ${BuildConfig.BUILD_TYPE}\nPhase: 5 of 12 (File Attachments, Document Processing & Analysis)\nAndroid SDK target: 37 (minSdk 24)",
                     )
                 }
                 item {
                     StatusInfoCard(
-                        title = "Phase 4 Scope Verification",
-                        statusText = "v0.4.0 Revised",
+                        title = "Phase 5 Scope Verification",
+                        statusText = "v0.5.0",
                         statusColor = semantic.success,
                         statusContainer = semantic.successContainer,
-                        detail = "Native Android SpeechRecognizer and TextToSpeech were removed from the primary voice pipeline. Voice now uses modular API adapters (Gemini, OpenAI-Compatible, ElevenLabs, and explicit OpenRouter capability checks) with separate Chat/STT/TTS roles, encrypted Keystore keys, AudioRecord WAV capture, first-use privacy disclosures, preserved retry recordings, and AudioTrack/MediaPlayer playback.",
+                        detail = "Added zero-permission SAF & Photo Picker attachments (JPEG, PNG, WebP, PDF, TXT, Markdown, CSV, JSON) with magic-byte validation, safe image downsampling + EXIF GPS stripping, PDFBox text extraction + page-range selection, ML Kit Latin & Devanagari on-device OCR fallback, capability-aware native multimodal vs. separate Vision vs. text-only routing, Room v3 persistence, and automatic temp-file cleanup.",
                     )
                 }
             }

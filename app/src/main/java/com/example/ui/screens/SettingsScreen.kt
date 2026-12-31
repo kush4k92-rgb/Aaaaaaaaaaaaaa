@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Info
@@ -56,6 +57,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenProvider: () -> Unit,
     onOpenVoice: () -> Unit,
+    onOpenFiles: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenController: () -> Unit,
     onOpenSkills: () -> Unit,
@@ -122,6 +124,21 @@ fun SettingsScreen(
                             prefs.voice.tts.providerType.supportsAudioCapabilityByDefault,
                         onClick = onOpenVoice,
                         testTag = "settings_nav_voice",
+                    )
+                }
+                item {
+                    val fileLimits = prefs.files.limits
+                    val vision = prefs.files.visionProvider
+                    val maxMb = (fileLimits.maxPerFileBytes / (1024L * 1024L)).toInt()
+                    val visionNote = if (vision.enabled) "Vision: ${vision.modelId}" else "Vision: Auto"
+                    SettingsNavCard(
+                        icon = Icons.Outlined.AttachFile,
+                        title = stringResource(R.string.settings_files_title),
+                        subtitle = "Max ${maxMb}MB · ${fileLimits.maxPdfPagesToProcess}p PDF · $visionNote",
+                        badge = "Phase 5",
+                        badgePositive = true,
+                        onClick = onOpenFiles,
+                        testTag = "settings_nav_files",
                     )
                 }
                 item {

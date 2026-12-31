@@ -111,6 +111,7 @@ object VivaRoutes {
     const val SETTINGS = "settings"
     const val SETTINGS_PROVIDER = "settings/provider"
     const val SETTINGS_VOICE = "settings/voice"
+    const val SETTINGS_FILES = "settings/files"
     const val SETTINGS_PERMISSIONS = "settings/permissions"
     const val SETTINGS_CONTROLLER = "settings/controller"
     const val SETTINGS_SKILLS = "settings/skills"

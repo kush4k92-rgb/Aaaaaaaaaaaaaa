@@ -113,6 +113,7 @@ fun VoiceAssistantScreen(
     val orbState by viewModel.orbState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val activeGeneration by viewModel.activeGeneration.collectAsStateWithLifecycle()
+    val draftAttachments by viewModel.draftAttachments.collectAsStateWithLifecycle()
     val activeProvider by providerViewModel.activeProvider.collectAsStateWithLifecycle()
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -329,6 +330,30 @@ fun VoiceAssistantScreen(
                         isWarning = !prefs.voice.tts.providerType.supportsAudioCapabilityByDefault,
                         onClick = onOpenVoiceSettings,
                     )
+                }
+
+                if (draftAttachments.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        onClick = {
+                            viewModel.onVoiceScreenLeft()
+                            onSwitchToTextChat()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, semantic.borderSubtle),
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("voice_draft_files_notice"),
+                    ) {
+                        Text(
+                            text = "${draftAttachments.size} attached file(s) waiting in Chat · Tap to review",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
 
                 // Main Scrollable Content

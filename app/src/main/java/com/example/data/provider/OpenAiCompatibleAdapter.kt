@@ -545,7 +545,7 @@ class OpenAiCompatibleAdapter(
         }
     }
 
-    private fun buildChatPayloadJson(
+    internal fun buildChatPayloadJson(
         request: ChatCompletionRequest,
         modelId: String,
         stream: Boolean,
@@ -560,7 +560,34 @@ class OpenAiCompatibleAdapter(
                 msgs.put(
                     JSONObject().apply {
                         put("role", m.role.wireValue)
-                        put("content", m.content)
+                        if (m.images.isEmpty()) {
+                            put("content", m.content)
+                        } else {
+                            val parts = JSONArray()
+                            if (m.content.isNotBlank()) {
+                                parts.put(
+                                    JSONObject().apply {
+                                        put("type", "text")
+                                        put("text", m.content)
+                                    },
+                                )
+                            }
+                            for (img in m.images) {
+                                parts.put(
+                                    JSONObject().apply {
+                                        put("type", "image_url")
+                                        put(
+                                            "image_url",
+                                            JSONObject().apply {
+                                                put("url", img.dataUri)
+                                                put("detail", img.detail)
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                            put("content", parts)
+                        }
                     },
                 )
             }

@@ -497,9 +497,9 @@ class VivaPhase3ChatTest {
         v1Helper.writableDatabase.close()
         v1Helper.close()
 
-        // Open with Room v2 and MIGRATION_1_2
+        // Open with Room v3 and MIGRATION_1_2 + MIGRATION_2_3
         val migratedDb = Room.databaseBuilder(context, VivaDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(VivaDatabase.MIGRATION_1_2)
+            .addMigrations(VivaDatabase.MIGRATION_1_2, VivaDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 

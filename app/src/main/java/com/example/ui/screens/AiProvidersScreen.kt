@@ -344,6 +344,7 @@ fun AiProvidersScreen(
                 onClearStoredKey = viewModel::markClearStoredKey,
                 onToggleShowKey = viewModel::toggleShowApiKey,
                 onAllowLocalHttpChange = viewModel::updateAllowLocalHttp,
+                onSupportsVisionChange = viewModel::updateSupportsVisionInput,
                 onTimeoutChange = viewModel::updateTimeout,
                 onTemperatureChange = viewModel::updateTemperature,
                 onMaxTokensChange = viewModel::updateMaxTokens,
@@ -472,7 +473,7 @@ private fun ActiveProviderSummaryCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Last test results are a snapshot and do not guarantee ongoing availability. Chat connects in Phase 3.",
+                    text = "Last test results are a snapshot and do not guarantee ongoing availability.",
                     style = MaterialTheme.typography.labelSmall,
                     color = semantic.textTertiary,
                 )
@@ -485,7 +486,7 @@ private fun ActiveProviderSummaryCard(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (totalProviders == 0) {
-                        "Add a provider below to enable secure endpoint testing now and chat in Phase 3."
+                        "Add a provider below to enable secure endpoint testing, chat, and file analysis."
                     } else {
                         "Tap 'Set Active' on one of your saved providers below."
                     },
@@ -607,6 +608,13 @@ private fun ProviderListCard(
                             color = semantic.textTertiary,
                         )
                     }
+                    if (config.supportsVisionInput != null) {
+                        Text(
+                            text = if (config.supportsVisionInput) "Vision" else "Text-only",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     if (config.allowLocalHttp) {
                         Text(
                             text = "Local HTTP",
@@ -635,7 +643,7 @@ private fun ProviderListCard(
                     }
                 } else {
                     Text(
-                        text = "In use for Phase 3",
+                        text = "Active for Chat & Files",
                         style = MaterialTheme.typography.labelSmall,
                         color = semantic.success,
                         modifier = Modifier.padding(horizontal = 8.dp),
@@ -696,6 +704,7 @@ private fun AddEditProviderSheetContent(
     onClearStoredKey: () -> Unit,
     onToggleShowKey: () -> Unit,
     onAllowLocalHttpChange: (Boolean) -> Unit,
+    onSupportsVisionChange: (Boolean?) -> Unit,
     onTimeoutChange: (String) -> Unit,
     onTemperatureChange: (String) -> Unit,
     onMaxTokensChange: (String) -> Unit,
@@ -1034,6 +1043,52 @@ private fun AddEditProviderSheetContent(
                             .fillMaxWidth()
                             .testTag("provider_max_tokens_input"),
                     )
+
+                    FieldBlock(label = "Image / Vision capability (File Analysis)") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                Triple(null, "Auto", "vision_cap_auto"),
+                                Triple(true, "Vision", "vision_cap_yes"),
+                                Triple(false, "Text-only", "vision_cap_no"),
+                            ).forEach { (value, label, tag) ->
+                                val selected = draft.supportsVisionInput == value
+                                Surface(
+                                    onClick = { onSupportsVisionChange(value) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary else semantic.borderSubtle,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(tag),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                semantic.textSecondary
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

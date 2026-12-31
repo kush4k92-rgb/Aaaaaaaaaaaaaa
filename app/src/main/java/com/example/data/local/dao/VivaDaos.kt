@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.example.data.local.entity.AttachmentEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.ConversationEntity
 import com.example.data.local.entity.ConversationSummaryEntity
@@ -20,9 +21,11 @@ interface ConversationDao {
         """
         SELECT DISTINCT c.* FROM conversations c
         LEFT JOIN messages m ON m.conversation_id = c.id
+        LEFT JOIN message_attachments a ON a.conversation_id = c.id
         WHERE c.is_archived = 0
           AND (c.title LIKE '%' || :query || '%'
-           OR m.content LIKE '%' || :query || '%')
+           OR m.content LIKE '%' || :query || '%'
+           OR a.display_name LIKE '%' || :query || '%')
         ORDER BY c.is_pinned DESC, c.updated_at DESC
         """
     )
@@ -162,6 +165,51 @@ interface ConversationSummaryDao {
 
     @Query("DELETE FROM conversation_summaries WHERE conversation_id = :conversationId")
     suspend fun deleteForConversation(conversationId: String)
+}
+
+@Dao
+interface AttachmentDao {
+    @Query("SELECT * FROM message_attachments WHERE conversation_id = :conversationId ORDER BY created_at ASC")
+    fun observeForConversation(conversationId: String): Flow<List<AttachmentEntity>>
+
+    @Query("SELECT * FROM message_attachments WHERE conversation_id = :conversationId ORDER BY created_at ASC")
+    suspend fun getForConversation(conversationId: String): List<AttachmentEntity>
+
+    @Query("SELECT * FROM message_attachments WHERE message_id = :messageId ORDER BY created_at ASC")
+    suspend fun getForMessage(messageId: String): List<AttachmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(attachments: List<AttachmentEntity>)
+
+    @Query(
+        """
+        UPDATE message_attachments
+        SET state = :state,
+            analysis_route = COALESCE(:analysisRoute, analysis_route),
+            provider_used = COALESCE(:providerUsed, provider_used),
+            model_used = COALESCE(:modelUsed, model_used),
+            error_message = :errorMessage
+        WHERE message_id = :messageId
+        """
+    )
+    suspend fun updateOutcomeForMessage(
+        messageId: String,
+        state: String,
+        analysisRoute: String?,
+        providerUsed: String?,
+        modelUsed: String?,
+        errorMessage: String?,
+    )
+
+    @Query(
+        """
+        UPDATE message_attachments
+        SET state = 'CANCELLED',
+            error_message = COALESCE(error_message, 'Interrupted before completion')
+        WHERE state IN ('UPLOADING', 'ANALYZING')
+        """
+    )
+    suspend fun markDanglingInFlightAsCancelled()
 }
 
 @Dao
